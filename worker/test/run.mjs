@@ -1668,7 +1668,7 @@ await t('WhatsApp-Aktivierung: nur Admin, registrieren, Webhook, Vorlagen, Zuord
   const PHOTOS = { get: async (k, o) => kv.has(k) ? (o && o.type === 'json' ? JSON.parse(kv.get(k)) : kv.get(k)) : null, put: async (k, v) => { kv.set(k, v); }, delete: async k => { kv.delete(k); } };
   const E = { ...env, PHOTOS, WA_TOKEN: 'WA-TOKEN', WA_APP_SECRET: 'app-secret', ALLOWED_ORIGINS: env.ALLOWED_ORIGINS + ',https://autoleitwerk.base44.app' };
   const ws = db.Workshop.find(w => w.code === 'AL-T1'); const before = ws.enabled_modules; ws.enabled_modules = JSON.stringify({ onlinetermin: true });
-  const fn = (body, tok = 'USER-ADMIN-xxxxxxxxxxxxxxxx', e = E) => worker.fetch(new Request('https://api.test/fn/waActivate', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://autoleitwerk.base44.app', Authorization: 'Bearer ' + tok }, body: JSON.stringify(body) }), e, ctx).then(async r => ({ status: r.status, data: await r.json() }));
+  const fn = (body, tok = 'USER-ADMIN-xxxxxxxxxxxxxxxx', e = E) => worker.fetch(new Request('https://api.test/fn/waConfig', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://autoleitwerk.base44.app', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ action: 'activate', ...body }) }), e, ctx).then(async r => ({ status: r.status, data: await r.json() }));
   const calls = []; let status = 'PENDING', failRegister = true, verify = '';
   globalThis.WA_META = async (u, init) => {
     const p = u.pathname.replace(/^\/v[\d.]+\//, ''); const m = init.method; calls.push(m + ' ' + p);

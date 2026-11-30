@@ -362,7 +362,7 @@ async function waActivate(body, d) {
 /* ---------- Dashboard-Funktionen ---------- */
 export async function waFunction(name, body, user, code, d) {
   const { env, HttpError } = d;
-  if (name === 'waActivate') {
+  if (name === 'waActivate' || (name === 'waConfig' && body.action === 'activate')) {
     if (user.role !== 'admin') throw new HttpError(403, 'forbidden');
     return waActivate(body, d);
   }
