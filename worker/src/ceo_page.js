@@ -317,7 +317,7 @@ pre{background:var(--panel2);border-radius:10px;padding:10px;font-size:12px;whit
   function sw(attrs, on){ return '<label class="sw"><input type="checkbox" ' + attrs + (on ? ' checked' : '') + '><i></i></label>'; }
   function renderWorkshops(){
     var o = state.ov;
-    var modRow = function(w, m){ var on = w.modules[m.key] !== false; return '<div class="mod"><div>' + esc(m.label) + (m.server ? '<small>wird vom Server durchgesetzt</small>' : '') + '</div>' + sw('data-mod="' + esc(m.key) + '" data-id="' + esc(w.id) + '"', on) + '</div>'; };
+    var modRow = function(w, m){ var on = m.opt_in ? w.modules[m.key] === true : w.modules[m.key] !== false; return '<div class="mod"><div>' + esc(m.label) + (m.server ? '<small>wird vom Server durchgesetzt</small>' : '') + '</div>' + sw('data-mod="' + esc(m.key) + '" data-id="' + esc(w.id) + '"', on) + '</div>'; };
     $('view').innerHTML = '<h1>Werkstätten &amp; Funktionen</h1><div class="sub">Werkstatt sperren, Abo und Testphase pflegen, einzelne Funktionen ein- und ausschalten. Änderungen gelten sofort (Tablet spätestens nach 30 Sekunden).</div>'
       + (o.workshops.length ? o.workshops.map(function(w){
         return '<div class="card"><div class="row"><div><h2 style="margin:0">' + esc(w.name) + '</h2><div class="msg" style="margin:2px 0 0">Code ' + esc(w.code) + ' · ' + w.employees + ' Mitarbeiter · letzte Aktivität ' + dt(w.last_activity) + '</div></div><span class="sp"></span>'

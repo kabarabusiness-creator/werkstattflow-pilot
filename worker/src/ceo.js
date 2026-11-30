@@ -22,6 +22,7 @@ export const SERVER_MODULES = [
   { key: 'alex', label: 'ALEX (KI-Assistent)', server: true },
   { key: 'reifenscan', label: 'Reifenscan (KI)', server: true },
   { key: 'kundenportal', label: 'Kundenportal', server: true },
+  { key: 'onlinetermin', label: 'Online-Termin für Neukunden (Website-Link)', server: true, opt_in: true },
 ];
 export const DASHBOARD_MODULES = [
   ['dashboard', 'Dashboard'], ['orders', 'Aufträge'], ['werkstatt', 'Werkstatt / Leitstelle'], ['hebebuehnen', 'Hebebühnen'],

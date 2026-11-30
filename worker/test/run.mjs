@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import worker from '../src/index.js';
 import { finCheckDigit, normalizeRegistration, parseRegistrationLines } from '../src/ai.js';
 import { planTasks } from '../src/tasks.js';
+import { bookingKey } from '../src/booking.js';
 
 const sha = s => createHash('sha256').update(s).digest('hex');
 const APP = 'app1';
@@ -1599,6 +1600,65 @@ await t('Reifen-Warenwirtschaft: Preisliste, Suche nach Größe, Angebot per Mai
   assert.equal(db.TireStockMove.length, 2); assert.equal(db.TireStockMove[0].stock_after, 6);
   await fn('tirePriceListDelete', { supplier_key: 'interpneu' }, U);
   assert.deepEqual((await fn('tirePriceLists', {}, U)).data.lists.map(l => l.supplier_key), ['tyre24']);
+});
+
+await t('Online-Termin für Neukunden: nur freigeschaltet, freie Zeiten, Pflichtfelder, Spam-Schutz, Mails', async () => {
+  const ws = db.Workshop.find(w => w.code === 'AL-T1'); const before = ws.enabled_modules;
+  const key = await bookingKey(env, 'AL-T1', s => Promise.resolve(sha(s)));
+  const page = async (q, form, ip = '10.0.0.1') => {
+    const r = await worker.fetch(new Request('https://api.test/termin' + (q || ''), form
+      ? { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'CF-Connecting-IP': ip }, body: new URLSearchParams(form) }
+      : { headers: { 'CF-Connecting-IP': ip } }), env, ctx);
+    await Promise.all(pending.splice(0));
+    return { status: r.status, html: await r.text(), frame: r.headers.get('X-Frame-Options') };
+  };
+  const U = { Authorization: 'Bearer USER-AL-T1-xxxxxxxxxxxxxxxx' };
+  const link = () => worker.fetch(new Request('https://api.test/fn/bookingLink', { method: 'POST', headers: { 'Content-Type': 'application/json', ...U }, body: '{}' }), env, ctx).then(r => r.json());
+  // Standardmäßig aus
+  ws.enabled_modules = undefined;
+  assert.equal((await page('?k=' + key)).status, 404);
+  assert.equal((await link()).enabled, false);
+  ws.enabled_modules = JSON.stringify({ onlinetermin: true });
+  // Werkstatt-Code im Link funktioniert nicht, nur der Schlüssel
+  assert.equal((await page('?k=AL-T1')).status, 404);
+  assert.equal((await page('?k=' + 'a'.repeat(24))).status, 404);
+  const l = await link(); assert.equal(l.enabled, true); assert.ok(l.url.endsWith('/termin?k=' + key)); assert.ok(!l.url.includes('AL-T1'));
+  // Tag wählen: Sonntage fehlen, ein Werktag in einer Woche
+  const start = await page('?k=' + key); assert.equal(start.status, 200); assert.match(start.html, /Testwerkstatt GmbH/); assert.ok(!/<option value="\d{4}-\d{2}-\d{2}"[^>]*>So,/.test(start.html), 'kein Sonntag');
+  let day = new Date(Date.now() + 7 * 86400_000); while (day.getUTCDay() === 0) day = new Date(day.getTime() + 86400_000);
+  const date = day.toISOString().slice(0, 10);
+  db.Appointment = db.Appointment.filter(x => !(x.workshop_code === 'AL-T1' && x.appointment_date === date)); // frische Ausgangslage für diesen Tag
+  db.Appointment.push({ id: 'ap-busy', workshop_code: 'AL-T1', appointment_date: date, time_slot: '09:00', status: 'offen' });
+  db.Appointment.push({ id: 'ap-other', workshop_code: 'AL-T2', appointment_date: date, time_slot: '10:00', status: 'offen' });
+  const dayPage = await page(`?k=${key}&d=${date}`);
+  assert.match(dayPage.html, /value="08:00"/); assert.ok(!dayPage.html.includes('value="09:00"'), 'vergebene Zeit fehlt'); assert.match(dayPage.html, /value="10:00"/, 'fremde Werkstatt blockiert nicht');
+  assert.match(dayPage.html, /value="s:s1"/, 'eigene Dienstleistung wählbar');
+  const base = { k: key, d: date, slot: '08:00', anliegen: 's:s1', name: 'Nina Neu', phone: '0171 1234567', email: 'Nina@Example.com', plate: 'ab-cd 12', vehicle: 'Skoda Octavia Combi', msg: 'Bremsen quietschen', consent: '1' };
+  const n0 = db.Appointment.length; const m0 = mails.length;
+  // Fehlerfälle legen nichts an
+  for (const [bad, re] of [[{ consent: '' }, /Einwilligung/], [{ phone: '', email: '' }, /Telefon oder E-Mail/], [{ email: 'kaputt@' }, /E-Mail-Adresse/], [{ slot: '09:00' }, /nicht \(mehr\) frei/], [{ name: 'X' }, /Namen/]]) {
+    const r = await page('', { ...base, ...bad }); assert.equal(r.status, 400); assert.match(r.html, re);
+  }
+  assert.match((await page('', { ...base, name: '<script>alert(1)</script>', consent: '' })).html, /&lt;script&gt;/, 'Eingaben werden maskiert');
+  // Honeypot: Bot bekommt „Danke“, aber nichts wird gespeichert
+  const bot = await page('', { ...base, website: 'http://spam' }); assert.equal(bot.status, 200); assert.equal(db.Appointment.length, n0); assert.equal(mails.length, m0);
+  // Gültige Anfrage
+  const ok = await page('', base, '10.0.0.2'); assert.equal(ok.status, 200, ok.html); assert.match(ok.html, /Vielen Dank, Nina Neu/);
+  const a = db.Appointment.at(-1);
+  assert.equal(a.workshop_code, 'AL-T1'); assert.equal(a.status, 'offen'); assert.equal(a.time_slot, '08:00'); assert.equal(a.appointment_date, date);
+  assert.equal(a.service_id, 's1'); assert.equal(a.estimated_duration, 60); assert.equal(a.email, 'nina@example.com'); assert.equal(a.license_plate, 'AB-CD 12');
+  assert.equal(a.vehicle_brand, 'Skoda'); assert.equal(a.vehicle_model, 'Octavia Combi'); assert.match(a.notes, /Neukunde/); assert.match(a.notes, /Bremsen quietschen/); assert.equal(a.customer_token, undefined);
+  assert.equal(mails.length, m0 + 2); assert.deepEqual(mails.slice(-2).map(m => m.to[0]).sort(), ['a@b.de', 'nina@example.com']);
+  // Gleiche Uhrzeit ist danach weg
+  const again = await page('', { ...base, name: 'Zweiter Kunde' }, '10.0.0.3'); assert.equal(again.status, 400); assert.match(again.html, /nicht \(mehr\) frei/);
+  // Höchstens 5 Anfragen pro Stunde und Anschluss
+  const slots = ['10:00', '10:30', '11:00', '11:30', '13:00', '13:30'];
+  const res = []; for (const sl of slots) res.push((await page('', { ...base, slot: sl }, '10.0.0.9')).status);
+  assert.deepEqual(res, [200, 200, 200, 200, 200, 400]);
+  // Gesperrte Werkstatt → aus
+  // (Sperre wirkt nach spätestens 30 s Zwischenspeicher; hier direkt über die frische Abfrage, weil der Zwischenspeicher noch „aus“ kennt)
+  ws.is_active = false; assert.equal((await page('?k=' + key)).status, 404); ws.is_active = undefined;
+  ws.enabled_modules = before;
 });
 console.log(results.join('\n'));
 if (results.some(r => r.startsWith('✗'))) process.exit(1);

@@ -19,6 +19,7 @@
 import { alexAsk, tireScan, berichtsheftDraft } from './ai.js';
 import { offerPageHtml, offerExpired } from './tires.js';
 import { handleFunction } from './dash.js';
+import { publicBookingPage } from './booking.js';
 import { groupTasks, siblingIds } from './tasks.js';
 import { syncInvoiceMirror } from './invoices.js';
 import { handleCeo, readSettings, parseModules, logError, storeTicket } from './ceo.js';
@@ -1880,6 +1881,7 @@ async function handleFetch(request, env, ctx) {
         return json(r, 200, cors);
       }
       if (path === '/angebot' && (request.method === 'GET' || request.method === 'POST')) return await tireOfferPage(db, env, request, url);
+      if (path === '/termin' && (request.method === 'GET' || request.method === 'POST')) return await publicBookingPage({ db, HttpError, rateLimit, readSettings, parseModules, cachedList, invalidate, workshopInfo, sendMail, mailHtml, fmtDate, sha256Hex, nowIso, berlinToday, berlinNowMinutes, TIME_SLOTS, DASHBOARD_URL }, env, request, url);
       if (path === '/reifen-abmelden' && request.method === 'GET') return await tireOptout(db, env, url);
       if (path === '/erinnerung-abmelden' && request.method === 'GET') return await vehicleOptout(db, env, url);
       if (path === '/admin' && request.method === 'GET') {

@@ -18,6 +18,8 @@ import { handleMail, MAIL_FUNCTIONS } from './mail.js';
 import { handleInvite, INVITE_FUNCTIONS } from './invites.js';
 import { TIRE_SUPPLIERS, PL_PREFIX, priceListPut, priceListMetas, priceSearch, tireFromText } from './tires.js';
 import { planTasks } from './tasks.js';
+import { bookingKey, bookingEnabled } from './booking.js';
+import { parseModules } from './ceo.js';
 
 const TOKEN_TTL_MIN = 30;
 const SLOT_LABELS = { 1: 'Reifenflanke', 2: 'Lauffläche', 3: 'Felge' };
@@ -138,6 +140,15 @@ export async function handleFunction(name, body, c) {
   /* ---- Mitarbeiterwechsel im Dashboard: PIN prüfen, ohne Base44-Funktion (keine Credits) ----
    * Angemeldeter Nutzer wechselt oben rechts auf einen Mitarbeiter seiner Werkstatt. Gleiche Sperre wie am Tablet:
    * 5 Fehlversuche → 15 Minuten gesperrt. Es entsteht keine Tablet-Sitzung. */
+  // Link zur Online-Terminbuchung für Neukunden (zum Einbinden auf der Website der Werkstatt)
+  if (name === 'bookingLink') {
+    const user = await authUser();
+    const code = user.role === 'admin' && typeof body.workshop_code === 'string' && body.workshop_code ? body.workshop_code : user.workshop_code;
+    if (!code) throw new HttpError(403, 'no_workshop');
+    const ws = (await db.list('Workshop', { code }, { limit: 1 }))[0];
+    if (!bookingEnabled(ws, parseModules)) return { ok: true, enabled: false };
+    return { ok: true, enabled: true, url: `${origin}/termin?k=${await bookingKey(env, code, sha256Hex)}` };
+  }
   if (name === 'employeeSwitch') {
     const user = await authUser();
     rateLimit('empswitch:' + user.id, 20, 60_000);
