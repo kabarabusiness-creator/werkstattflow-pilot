@@ -779,6 +779,8 @@ async function waActivate(body, d) {
 /* ---------- Dashboard-Funktionen ---------- */
 export async function waFunction(name, body, user, code, d) {
   const { env, HttpError } = d;
+  // Das Dashboard ruft den Beleg-Eingang über „waStatus“ auf (body.belege = status | link | mail | remove)
+  if (name === 'waBelege' || (name === 'waStatus' && body.belege)) return receiptFunction(d, env, name === 'waStatus' ? { ...body, action: body.belege } : body, user, code);
   if (name === 'waActivate' || (name === 'waConfig' && body.action === 'activate')) {
     if (user.role !== 'admin') throw new HttpError(403, 'forbidden');
     return waActivate(body, d);
@@ -817,8 +819,6 @@ export async function waFunction(name, body, user, code, d) {
     }
     return { ok: true, workshop_code: code, enabled, connected: !!cfg, display_phone: cfg ? cfg.display_phone : '', ready: enabled && !!cfg && !!env.WA_TOKEN && !!env.WA_APP_SECRET, offer: content.offer || '', hours: content.hours || '' };
   }
-  // Das Dashboard ruft den Beleg-Eingang über „waStatus“ auf (body.belege = status | link | mail | remove)
-  if (name === 'waBelege' || (name === 'waStatus' && body.belege)) return receiptFunction(d, env, name === 'waStatus' ? { ...body, action: body.belege } : body, user, code);
   if (name === 'waReminder') {
     const kind = DEFAULT_TEMPLATES[body.kind] ? body.kind : null;
     if (!kind) throw new HttpError(400, 'params');
