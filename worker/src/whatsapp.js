@@ -52,7 +52,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 /* ---------- Speicher (KV) ---------- */
 const cfgKey = code => `wa:cfg:${code}`;
 const pnKey = id => `wa:pn:${id}`;
-const convKey = (code, id) => `wa:conv:${code}:${id}`;
+const convKey = (code, id) => `wa:conv2:${code}:${id}`;
 async function kvJson(env, key) { try { return env.PHOTOS ? await env.PHOTOS.get(key, { type: 'json' }) : null; } catch { return null; } }
 async function kvPut(env, key, val, ttl) { if (env.PHOTOS) await env.PHOTOS.put(key, JSON.stringify(val), ttl ? { expirationTtl: ttl } : undefined); }
 export const waConfigOf = (env, code) => kvJson(env, cfgKey(code));
@@ -294,7 +294,7 @@ function onChoice(s, id) {
     delete flow.plateAsked; return nextStep(s);
   }
   if (cmd === 'edit') return s.reply('Was möchten Sie ändern?', { buttons: [['change', 'Termin'], ['chcar', 'Fahrzeug'], ['cancel', 'Abbrechen']] });
-  if (cmd === 'chcar') { delete flow.car; delete flow.newCar; delete flow.plateAsked; delete flow.brandOnly; delete flow.keepPlate; return nextStep(s); }
+  if (cmd === 'chcar') { delete flow.car; delete flow.newCar; delete flow.plateAsked; delete flow.brandOnly; delete flow.keepPlate; if (s.ctx.cars.length < 2) flow.newCar = true; return nextStep(s); }
   if (cmd === 'change') { delete flow.date; delete flow.time; return askDay(s); }
   if (cmd === 'confirm') return finishBooking(s);
   return s.reply('Wie kann ich Ihnen weiterhelfen?', MENU);
@@ -390,7 +390,8 @@ async function nextStep(s) {
   if (!day || !day.times.includes(flow.time)) { delete flow.time; return askTime(s, 0); }
   if (!flow.name) { flow.step = 'name'; return s.reply('Auf welchen Namen darf ich den Termin eintragen?'); }
   // Fahrzeug: bekannte Fahrzeuge zur Auswahl anbieten, sonst erfragen – nie ungefragt übernehmen
-  if (!flow.car && !flow.newCar && ctx.cars.length) {
+  if (!flow.car && !flow.newCar && ctx.cars.length === 1) flow.car = { ...ctx.cars[0] }; // nur eines bekannt → keine Auswahl nötig
+  if (!flow.car && !flow.newCar && ctx.cars.length > 1) {
     flow.step = 'vehicle';
     return s.reply('Um welches Fahrzeug geht es?', { button: 'Fahrzeug wählen', rows: [
       ...ctx.cars.slice(0, 9).map((v, i) => ({ id: `veh:${i}`, title: cut(carName(v) || v.plate, 24), description: v.plate || 'ohne Kennzeichen' })),
@@ -568,32 +569,57 @@ async function optOut(d, code, from) {
   for (const c of customers) if ((waId(c.mobile) === from || waId(c.phone) === from) && c.marketing_consent) await db.update('Customer', c.id, { marketing_consent: false }).catch(() => {});
 }
 
-// Was der Assistent über diesen Absender wissen darf: nur Aufträge/Kunden mit genau dieser (von WhatsApp bestätigten) Nummer
+/* Was der Assistent über diesen Absender wissen darf – im Zweifel nichts.
+ * Die von WhatsApp bestätigte Nummer allein reicht nicht: In der Werkstatt steht dieselbe Nummer schnell mal beim falschen Auftrag.
+ * Deshalb zählt ein Datensatz nur, wenn auch der Name zu diesem Kunden passt. Teilen sich mehrere Namen eine Nummer,
+ * wird gar nichts angezeigt. */
+const nameKey = n => String(n || '').toLowerCase().replace(/(^|\s)(herr|frau|dr\.?|prof\.?)(?=\s)/g, ' ').split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(' ');
+const custName = c => c.name || [c.first_name, c.last_name].filter(Boolean).join(' ');
+const plateKey = v => String(v || '').toUpperCase().replace(/[^A-Z0-9ÄÖÜ]/g, '');
 async function customerContext(d, code, from) {
   const { db } = d;
+  const none = { customerId: null, customerName: '', email: '', cars: [], orders: [] };
   const load = (entity, limit) => db.list(entity, { workshop_code: code }, { limit }).catch(() => []);
   const [customers, orders, vehicles, appts] = await Promise.all([load('Customer', 5000), load('Order', 3000), load('Vehicle', 5000), load('Appointment', 3000)]);
   const matches = customers.filter(x => waId(x.mobile) === from || waId(x.phone) === from);
+  if (new Set(matches.map(c => nameKey(custName(c)))).size > 1) return none;
   const c = matches[0] || null; const ids = new Set(matches.map(x => x.id));
   const newest = (a, b) => String(b.created_date || '').localeCompare(String(a.created_date || ''));
-  const mine = orders.filter(o => waId(o.phone) === from || (o.customer_id && ids.has(o.customer_id))).sort(newest);
-  const booked = appts.filter(a => a.status !== 'storniert' && (waId(a.phone) === from || (a.customer_id && ids.has(a.customer_id)))).sort(newest);
-  const open = mine.filter(o => o.status !== 'abgeschlossen').slice(0, 3);
-  // Bekannte Fahrzeuge ohne Doppelungen: Stammdaten zuerst, dann Aufträge und frühere Termine
+  const byPhone = x => waId(x.phone) === from;
+  let owner = c ? nameKey(custName(c)) : '';
+  if (!c) {
+    // Nicht in der Kartei: nur Einträge ohne Verknüpfung zu einem anderen Kunden, und nur bei eindeutigem Namen
+    const names = new Set([...orders, ...appts.filter(a => a.status !== 'storniert')].filter(x => byPhone(x) && !x.customer_id).map(x => nameKey(x.customer_name)).filter(Boolean));
+    if (names.size !== 1) return none;
+    owner = [...names][0];
+  }
+  const own = x => {
+    if (x.customer_id && !ids.has(x.customer_id)) return false;
+    const n = nameKey(x.customer_name);
+    if (x.customer_id) return !n || n === owner;
+    return byPhone(x) && !!n && n === owner;
+  };
+  const mine = orders.filter(own).sort(newest);
+  const booked = appts.filter(a => a.status !== 'storniert' && own(a)).sort(newest);
+  const ownVehicles = vehicles.filter(v => v.is_active !== false && v.customer_id && ids.has(v.customer_id) && (!v.customer_name || nameKey(v.customer_name) === owner));
+  // Kennzeichen, die auch bei jemand anderem stehen, werden nicht aus Aufträgen/Terminen übernommen
+  const foreign = new Set([...orders, ...vehicles].filter(x => (x.customer_id && !ids.has(x.customer_id)) || (nameKey(x.customer_name) && nameKey(x.customer_name) !== owner)).map(x => plateKey(x.license_plate)).filter(Boolean));
+  // Bekannte Fahrzeuge ohne Doppelungen: Stammdaten zuerst, dann eigene Aufträge und Termine
   const cars = [];
   const add = (x, vehicleId) => {
     const car = { plate: String(x.license_plate || '').trim(), brand: String(x.vehicle_brand || '').trim(), model: String(x.vehicle_model || '').trim(), ...(vehicleId ? { vehicleId } : {}) };
     if (/^(—|-|ohne kennzeichen)?$/i.test(car.plate)) car.plate = '';
     if (!car.plate && !car.brand && !car.model) return;
-    const key = v => v.toUpperCase().replace(/[^A-Z0-9ÄÖÜ]/g, '');
-    const same = cars.find(y => car.plate && y.plate ? key(y.plate) === key(car.plate) : key(y.brand + y.model) === key(car.brand + car.model));
+    if (!vehicleId && car.plate && foreign.has(plateKey(car.plate))) return;
+    const same = cars.find(y => car.plate && y.plate ? plateKey(y.plate) === plateKey(car.plate) : plateKey(y.brand + y.model) === plateKey(car.brand + car.model));
     if (!same) cars.push(car); else for (const k of ['plate', 'brand', 'model']) same[k] = same[k] || car[k];
   };
-  vehicles.filter(v => v.is_active !== false && v.customer_id && ids.has(v.customer_id)).forEach(v => add(v, v.id));
+  ownVehicles.forEach(v => add(v, v.id));
   mine.forEach(o => add(o)); booked.forEach(a => add(a));
+  const open = mine.filter(o => o.status !== 'abgeschlossen').slice(0, 3);
   const last = mine[0] || booked[0] || null;
   return {
-    customerId: c ? c.id : null, customerName: (c && (c.name || [c.first_name, c.last_name].filter(Boolean).join(' '))) || (last && last.customer_name) || '',
+    customerId: c ? c.id : null, customerName: (c && custName(c)) || (last && last.customer_name) || '',
     email: (c && c.email) || (last && last.email) || '', cars: cars.slice(0, 8),
     orders: open.map(o => ({ plate: o.license_plate || '', car: [o.vehicle_brand, o.vehicle_model].filter(Boolean).join(' '), status: STATUS_DE[o.status] || o.status || '',
       ready: o.estimated_completion_text || (o.planned_completion ? String(o.planned_completion).slice(0, 10) : '') })),
@@ -782,7 +808,7 @@ export async function waFunction(name, body, user, code, d) {
     const [list, logs] = await Promise.all([d.vehicleReminderList(d.db, code, kind, days), d.db.list('ReminderLog', { workshop_code: code, kind: 'wa_optout' }, { limit: 10000 }).catch(() => [])]);
     const optout = new Set(logs.map(l => l.phone));
     const items = list.map(x => {
-      const phone = waId((x.customer && (x.customer.mobile || x.customer.phone)) || (x.order && x.order.phone));
+      const phone = waId(x.customer && (x.customer.mobile || x.customer.phone));
       const consent = !!(x.customer && x.customer.marketing_consent === true);
       const status = x.status === 'bereits_erinnert' || x.status === 'abgemeldet' ? x.status : optout.has(phone) ? 'abgemeldet' : !phone ? 'keine_nummer' : !consent ? 'keine_einwilligung' : 'bereit';
       return { x, phone, status };
