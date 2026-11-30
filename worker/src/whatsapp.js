@@ -13,9 +13,10 @@
 // Vorlagen, Modul „whatsapp“ und Zuordnung. waConfig ändert/entfernt nur die Zuordnung.
 // Gespräche liegen 30 Tage im KV-Speicher (nur letzte 20 Nachrichten), danach automatisch gelöscht.
 
+import { receiptMessage, receiptFunction, receiptNumber } from './wa_receipts.js';
 import { runAi, parseJsonLoose, TEXT_MODEL, ALEX_MODEL } from './ai.js';
 
-export const WA_FUNCTIONS = new Set(['waStatus', 'waConfig', 'waActivate', 'waReminder']);
+export const WA_FUNCTIONS = new Set(['waStatus', 'waConfig', 'waActivate', 'waReminder', 'waBelege']);
 const GRAPH = env => `https://graph.facebook.com/${env.WA_GRAPH_VERSION || 'v23.0'}`;
 const CONV_TTL = 30 * 86400;
 const MAX_HISTORY = 20;
@@ -59,7 +60,7 @@ export const waConfigOf = (env, code) => kvJson(env, cfgKey(code));
 const contentKey = code => `wa:content:${code}`;
 
 /* ---------- Meta Cloud API ---------- */
-async function graph(env, path, payload, { method = 'POST', form } = {}) {
+export async function graph(env, path, payload, { method = 'POST', form } = {}) {
   if (!env.WA_TOKEN) throw new Error('wa_not_configured');
   const init = form
     ? { method, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString() }
@@ -131,7 +132,8 @@ async function processPayload(d, env, payload) {
       const pn = v.metadata && v.metadata.phone_number_id;
       if (!pn || !Array.isArray(v.messages)) continue; // Zustellstatus u. Ä. ignorieren
       const names = new Map((v.contacts || []).map(c => [c.wa_id, c.profile && c.profile.name]));
-      for (const m of v.messages) await handleMessage(d, env, pn, m, names.get(m.from) || '');
+      const platform = !!receiptNumber(env) && String(v.metadata.display_phone_number || '').replace(/\D/g, '') === receiptNumber(env);
+      for (const m of v.messages) await handleMessage(d, env, pn, m, names.get(m.from) || '', platform);
     }
   }
 }
@@ -180,16 +182,28 @@ export class WaChat {
   async fetch(request) {
     if (request.method !== 'PUT') return Response.json((await this.state.storage.get('conv')) || null);
     await this.state.storage.put('conv', await request.json());
-    await this.state.storage.setAlarm(Date.now() + CONV_TTL * 1000);
+    // Gespräche löschen sich selbst; Verknüpfungen („keep“) bleiben, bis sie entfernt werden
+    if (!request.headers.get('x-keep')) await this.state.storage.setAlarm(Date.now() + CONV_TTL * 1000);
     return Response.json(true);
   }
   async alarm() { await this.state.storage.deleteAll(); }
 }
 // Gespräche in der EU speichern, wo die Plattform das anbietet
-function chatStub(env, code, from) {
+function objStub(env, name) {
   let ns = env.WA_CHAT;
   try { if (ns.jurisdiction) ns = ns.jurisdiction('eu'); } catch { /* lokal nicht verfügbar */ }
-  return ns.get(ns.idFromName(convKey(code, from)));
+  return ns.get(ns.idFromName(name));
+}
+const chatStub = (env, code, from) => objStub(env, convKey(code, from));
+// Dauerhafte Einträge (ohne Rückfall: Berechtigungen dürfen nie aus veralteten Daten kommen)
+export async function stateGet(env, key) {
+  if (!env.WA_CHAT) return kvJson(env, key);
+  return (await objStub(env, key).fetch('https://chat/')).json();
+}
+export async function statePut(env, key, value) {
+  if (!env.WA_CHAT) return value == null ? env.PHOTOS.delete(key) : kvPut(env, key, value);
+  const r = await objStub(env, key).fetch('https://chat/', { method: 'PUT', headers: { 'x-keep': '1' }, body: JSON.stringify(value) });
+  if (!r.ok) throw new Error('state_write');
 }
 // Fällt das Durable Object aus, antwortet der Assistent trotzdem (dann über KV)
 async function loadConv(env, code, from) {
@@ -203,15 +217,17 @@ async function saveConv(env, code, from, conv) {
   await kvPut(env, convKey(code, from), conv, CONV_TTL);
 }
 
-async function handleMessage(d, env, pn, m, profileName) {
+async function handleMessage(d, env, pn, m, profileName, platform) {
   const { db } = d;
   if (!m || !m.id || !/^\d{8,15}$/.test(String(m.from || ''))) return;
   // Meta stellt manchmal doppelt zu → jede Nachricht nur einmal beantworten
   if (await kvJson(env, `wa:seen:${m.id}`)) return;
   await kvPut(env, `wa:seen:${m.id}`, 1, 86400);
+  const st = await d.readSettings(env);
+  // Belege vom Werkstatt-Team (nur an die AutoLeitwerk-Nummer, nur verbundene Absender)
+  if (platform && !st.maintenance && await receiptMessage(d, env, pn, m, messageText(m))) { markRead(env, pn, m.id); return; }
   const code = await kvJson(env, pnKey(pn));
   if (!code) return;
-  const st = await d.readSettings(env);
   const on = w => !!w && w.is_active !== false && d.parseModules(w).whatsapp === true;
   let ws = (await d.cachedList(db, 'Workshop')).find(w => w.code === code);
   if (!on(ws)) ws = (await db.list('Workshop', { code }, { limit: 1 }).catch(() => []))[0]; // gerade erst freigeschaltet?
@@ -801,6 +817,7 @@ export async function waFunction(name, body, user, code, d) {
     }
     return { ok: true, workshop_code: code, enabled, connected: !!cfg, display_phone: cfg ? cfg.display_phone : '', ready: enabled && !!cfg && !!env.WA_TOKEN && !!env.WA_APP_SECRET, offer: content.offer || '', hours: content.hours || '' };
   }
+  if (name === 'waBelege') return receiptFunction(d, env, body, user, code);
   if (name === 'waReminder') {
     const kind = DEFAULT_TEMPLATES[body.kind] ? body.kind : null;
     if (!kind) throw new HttpError(400, 'params');

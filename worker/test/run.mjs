@@ -1882,5 +1882,94 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
   assert.equal((await fn('waReminder', { kind: 'hu', days: 30 }, 'USER-AL-T1-xxxxxxxxxxxxxxxx')).data.items.find(i => i.license_plate === 'AB-WA-1').status, 'abgemeldet', 'STOP gilt auch bei späterer Einwilligung, bis die Werkstatt es zurücknimmt');
   ws.enabled_modules = before; delete env.AI;
 });
+
+await t('Belege per WhatsApp: nur verbundene Nummern, Tarif, Foto/PDF, Doppelung, Zahlung nur eindeutig, Abmelden', async () => {
+  const stored = new Map();
+  const E = { ...env, WA_TOKEN: 'WA-TOKEN', WA_APP_SECRET: 'app-secret', RECEIPT_WA_NUMBER: '4915200000000', ALLOWED_ORIGINS: env.ALLOWED_ORIGINS + ',https://autoleitwerk.base44.app' };
+  const objs = new Map();
+  E.WA_CHAT = { idFromName: n => n, get: n => { if (!objs.has(n)) { const m = new Map(); objs.set(n, new WaChat({ storage: { get: async k => m.get(k), put: async (k, v) => { m.set(k, v); }, setAlarm: async () => {}, deleteAll: async () => m.clear() } })); } const o = objs.get(n); return { fetch: (u, i) => o.fetch(new Request(u, i)) }; } };
+  const ws = db.Workshop.find(w => w.code === 'AL-T1'); const before = { ...ws };
+  Object.assign(ws, { plan: 'start', subscription_status: 'active', enabled_modules: undefined });
+  db.ExpenseReceipt = (db.ExpenseReceipt || []).filter(x => x.workshop_code !== 'AL-T1');
+  db.BankTransaction = [
+    { id: 'bt1', workshop_code: 'AL-T1', booking_date: '2026-03-12', amount: -119, counterparty: 'Teile Wagner', purpose: 'RE 2026-7781', status: 'offen' },
+    { id: 'bt2', workshop_code: 'AL-T2', booking_date: '2026-03-12', amount: -119, counterparty: 'Teile Wagner', purpose: 'RE 2026-7781', status: 'offen' },
+    { id: 'bt3', workshop_code: 'AL-T1', booking_date: '2026-03-11', amount: -50, counterparty: 'Kraus', purpose: 'Abschlag', status: 'offen' },
+    { id: 'bt4', workshop_code: 'AL-T1', booking_date: '2026-03-13', amount: -50, counterparty: 'Kraus', purpose: 'Abschlag', status: 'offen' }];
+  let scan = { lieferant: 'Teile Wagner GmbH', belegnummer: '2026-7781', datum: '2026-03-10', brutto: 119, netto: 100, mwst: 19, mwst_satz: 19, kategorie: 'Ersatzteile' };
+  E.AI = { run: async () => ({ response: JSON.stringify(scan) }), toMarkdown: async () => [{ data: 'Rechnung Kraus Nr. K-100234 vom 10.03.2026 Gesamtbetrag 50,00 EUR inkl. MwSt' }] };
+  const oldAI = env.AI; env.AI = E.AI;
+  const realFetch = globalThis.fetch; const sent = []; let file = { type: 'image/jpeg', bytes: new Uint8Array([1, 2, 3, 4]) };
+  globalThis.fetch = async (u, i) => {
+    const s = String(u && u.url || u);
+    if (/graph\.facebook\.com.*\/messages$/.test(s)) { const b = JSON.parse(i.body); if (b.type) sent.push(b); return Response.json({ messages: [{ id: 'x' }] }); }
+    if (/graph\.facebook\.com.*MEDIA/.test(s)) return Response.json({ url: 'https://lookaside.fbsbx.com/m', mime_type: file.type, file_size: file.bytes.length });
+    if (s === 'https://lookaside.fbsbx.com/m') return new Response(file.bytes);
+    return realFetch(u, i);
+  };
+  try {
+    let n = 0;
+    const hook = async (message, from = '491715559999', display = '49 1520 0000000') => {
+      const raw = JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '9990001', display_phone_number: display }, messages: [{ id: 'wamid.r' + (++n), from, ...message }] } }] }] });
+      const rr = await worker.fetch(new Request('https://api.test/wa/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': 'sha256=' + createHmac('sha256', 'app-secret').update(raw).digest('hex') }, body: raw }), E, ctx);
+      await Promise.all(pending.splice(0));
+    };
+    const say = body => ({ type: 'text', text: { body } });
+    const image = { type: 'image', image: { id: 'MEDIA1' } };
+    const fn = (body, tok = 'USER-AL-T1-xxxxxxxxxxxxxxxx') => worker.fetch(new Request('https://api.test/fn/waBelege', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://autoleitwerk.base44.app', Authorization: 'Bearer ' + tok }, body: JSON.stringify(body) }), E, ctx).then(async r => ({ status: r.status, data: await r.json() }));
+    const reactions = () => sent.filter(x => x.type === 'reaction').map(x => x.reaction.emoji);
+    const mine = () => db.ExpenseReceipt.filter(x => x.workshop_code === 'AL-T1');
+    // Tarif Start: kein Link
+    assert.equal((await fn({ action: 'link' })).status, 403);
+    ws.plan = 'professional';
+    const link = await fn({ action: 'link' });
+    assert.equal(link.status, 200, JSON.stringify(link.data));
+    const text = new URL(link.data.link).searchParams.get('text');
+    // Unbekannte Nummer: Datei wird nicht angenommen
+    await hook(image); assert.equal(mine().length, 0); assert.equal(reactions().length, 0);
+    // Falscher Code
+    await hook(say('Belege aktivieren ABCDEFGHJK')); assert.match(sent.at(-1).text.body, /ungültig/);
+    // Code an eine andere Nummer geschickt (nicht die AutoLeitwerk-Nummer) → nichts
+    await hook(say(text), '491715559999', '49 30 111'); assert.equal((await fn({})).data.uploaders.length, 0);
+    await hook(say(text)); assert.match(sent.at(-1).text.body, /Verbunden/);
+    assert.equal((await fn({})).data.uploaders[0].phone, '491715559999');
+    // Code ist verbraucht – eine zweite Person kommt damit nicht rein
+    await hook(say(text), '491715558888'); assert.match(sent.at(-1).text.body, /ungültig/);
+    await hook(image, '491715558888'); assert.equal(mine().length, 0);
+    // Andere Werkstatt sieht die Nummer nicht und kann sie nicht trennen
+    const other = await fn({ action: 'remove', phone: '491715559999' }, 'USER-AL-T2-xxxxxxxxxxxxxxxx');
+    assert.ok(!(other.data.uploaders || []).length);
+    sent.length = 0;
+    await hook(image);
+    assert.deepEqual(reactions(), ['⏳', '✅'], JSON.stringify(sent));
+    assert.equal(mine().length, 1);
+    const r = mine()[0];
+    assert.equal(r.status, 'zu_pruefen'); assert.match(r.file_url, /^kv:_rcpt\/AL-T1\//); assert.equal(r.gross, 119);
+    assert.equal(r.payment_status, 'bezahlt'); assert.equal(r.bank_transaction_id, 'bt1');
+    assert.equal(db.BankTransaction.find(x => x.id === 'bt1').status, 'zugeordnet');
+    assert.equal(db.BankTransaction.find(x => x.id === 'bt2').status, 'offen', 'fremde Werkstatt unberührt');
+    // Dieselbe Datei noch einmal → kein zweiter Beleg
+    await hook(image); assert.equal(mine().length, 1); assert.match(sent.at(-1).text.body, /schon gesendet/);
+    // PDF mit zwei gleich passenden Zahlungen → nicht zuordnen
+    scan = { lieferant: 'Kraus', belegnummer: 'K-100234', datum: '2026-03-10', brutto: 50, netto: 42.02, mwst: 7.98 };
+    file = { type: 'application/pdf', bytes: new Uint8Array([9, 9, 9]) };
+    await hook({ type: 'document', document: { id: 'MEDIA2', filename: 'kraus.pdf' } });
+    assert.equal(mine().length, 2); assert.equal(mine()[1].payment_status, 'offen'); assert.equal(mine()[1].gross, 50);
+    // Falsches Format
+    file = { type: 'text/plain', bytes: new Uint8Array([7]) }; sent.length = 0;
+    await hook({ type: 'document', document: { id: 'MEDIA3' } }); assert.deepEqual(reactions(), ['⏳', '❌']); assert.equal(mine().length, 2);
+    // Unlesbar → trotzdem hochgeladen, von Hand ergänzen
+    file = { type: 'image/png', bytes: new Uint8Array([5, 5]) }; scan = { brutto: 0 };
+    await hook(image); assert.equal(mine().length, 3); assert.equal(mine()[2].gross, 0); assert.match(sent.at(-1).text.body, /ergänzen/);
+    // Abo abgelaufen → nichts mehr
+    ws.subscription_status = 'expired'; file = { type: 'image/png', bytes: new Uint8Array([6, 6]) };
+    await hook(image); assert.equal(mine().length, 3); ws.subscription_status = 'active';
+    // Abmelden
+    await hook(say('Belege abmelden')); assert.match(sent.at(-1).text.body, /keine Belege/);
+    await hook(image); assert.equal(mine().length, 3);
+    assert.equal((await fn({})).data.uploaders.length, 0);
+  } finally { globalThis.fetch = realFetch; env.AI = oldAI; for (const k of Object.keys(ws)) if (!(k in before)) delete ws[k]; Object.assign(ws, before); }
+});
+
 console.log(results.join('\n'));
 if (results.some(r => r.startsWith('✗'))) process.exit(1);

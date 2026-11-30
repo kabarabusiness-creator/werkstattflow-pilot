@@ -1769,7 +1769,7 @@ function corsHeaders(request, env) {
   };
 }
 function waDeps(db) {
-  return { db, env: null, HttpError, rateLimit, readSettings, parseModules, cachedList, invalidate, workshopInfo, sendMail, mailHtml, fmtDate, nowIso, berlinToday, berlinNowMinutes, TIME_SLOTS, DASHBOARD_URL, vehicleReminderList, logError };
+  return { db, env: null, HttpError, rateLimit, readSettings, parseModules, cachedList, invalidate, workshopInfo, sendMail, mailHtml, fmtDate, nowIso, berlinToday, berlinNowMinutes, TIME_SLOTS, DASHBOARD_URL, expenseAccounts: EXPENSE_ACCOUNTS, userDirectory, vehicleReminderList, logError };
 }
 function json(data, status, cors) {
   return new Response(JSON.stringify(data), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...cors } });
