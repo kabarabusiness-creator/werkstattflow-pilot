@@ -23,36 +23,28 @@ Ohne Verifizierung bleibt es bei sehr kleinen Sendelimits.
 |---|---|
 | `WA_TOKEN` | Business-Einstellungen → Nutzer → **Systemnutzer** (Admin) anlegen → App und WhatsApp-Konto zuweisen → Token erzeugen, Ablauf „Nie“, Rechte `whatsapp_business_messaging` und `whatsapp_business_management` |
 | `WA_APP_SECRET` | App → Einstellungen → Allgemein → **App-Geheimcode** |
-| `WA_VERIFY_TOKEN` | frei gewählt, lange Zufallszeichenkette |
 
+Beide als Typ **Secret** speichern. `WA_VERIFY_TOKEN` ist nicht mehr nötig (der Server leitet es selbst ab).
 Tokens nie in den Chat, ins Repo oder in Mails kopieren – nur direkt bei Cloudflare eintragen.
 
-## 5. Webhook
-App → WhatsApp → Konfiguration → Webhook:
-- Rückruf-URL: `https://werkstattflow-pilot.werkstattflow.workers.dev/wa/webhook`
-- Verifizierungstoken: derselbe Wert wie `WA_VERIFY_TOKEN`
-- Feld **messages** abonnieren.
+## 5. Nummer aktivieren
+Dashboard → Einstellungen → WhatsApp-Assistent → **„Nummer aktivieren“** (nur als Plattform-Admin sichtbar):
+Werkstatt-Code, WhatsApp-Business-Account-ID, Phone-Number-ID (beide aus App → WhatsApp → API Setup) und eine selbst gewählte 6-stellige PIN eintragen.
 
-## 6. In AutoLeitwerk freischalten
-1. CEO-Konsole → Werkstatt → Server-Funktionen → **WhatsApp-Assistent** einschalten (standardmäßig aus).
-2. Dashboard → Einstellungen → WhatsApp-Assistent → „Nummer verbinden“ (nur als Plattform-Admin sichtbar):
-   Werkstatt-Code + Phone-Number-ID + angezeigte Nummer eintragen.
-3. Test: vom eigenen Handy an die Nummer schreiben, z. B. „Wann habt ihr einen Termin frei?“.
+Der Knopf erledigt: Nummer registrieren, App mit dem Konto verbinden, Webhook setzen, beide Vorlagen einreichen,
+Werkstatt zuordnen und das Modul einschalten. Jeder Schritt zeigt, ob er geklappt hat; erneutes Klicken ist unschädlich.
+Die PIN gut aufbewahren. Meta sperrt die Registrierung nach 10 Versuchen für 72 Stunden.
 
-## 7. Vorlagen für Erinnerungen (WhatsApp Manager → Nachrichtenvorlagen)
-Erinnerungen außerhalb eines laufenden Gesprächs gehen nur als von Meta **freigegebene Vorlage**. Sprache: Deutsch. Kategorie wählt Meta (vermutlich Marketing, ca. 0,11 € je Nachricht in Deutschland).
+Test: vom eigenen Handy an die Nummer schreiben, z. B. „Wann habt ihr einen Termin frei?“.
 
-**`al_hu_erinnerung`**
-> Hallo {{1}}, die Hauptuntersuchung (HU/AU) für Ihr Fahrzeug {{2}} ist am {{3}} fällig. Sollen wir einen Termin für Sie eintragen? Antworten Sie einfach hier. Viele Grüße, {{4}}
->
-> Fußzeile: Keine Erinnerungen mehr? Antworten Sie STOP.
+## 6. Vorlagen für Erinnerungen
+Werden beim Aktivieren automatisch eingereicht (Sprache Deutsch, Kategorie Marketing, ca. 0,11 € je Nachricht in Deutschland).
+Meta muss sie freigeben (WhatsApp Manager → Nachrichtenvorlagen).
 
-**`al_service_erinnerung`**
-> Hallo {{1}}, der nächste Service für Ihr Fahrzeug {{2}} ist am {{3}} fällig. Regelmäßige Wartung schützt vor teuren Schäden. Wann passt es Ihnen? Antworten Sie einfach hier. Viele Grüße, {{4}}
->
-> Fußzeile: Keine Erinnerungen mehr? Antworten Sie STOP.
+- `al_hu_erinnerung`, `al_service_erinnerung`
+- Platzhalter: {{1}} Name, {{2}} Kennzeichen/Fahrzeug, {{3}} Fälligkeitsdatum, {{4}} Werkstattname
+- Fußzeile: Keine Erinnerungen mehr? Antworten Sie STOP.
 
-Platzhalter: {{1}} Name, {{2}} Kennzeichen/Fahrzeug, {{3}} Fälligkeitsdatum, {{4}} Werkstattname.
 Andere Vorlagennamen lassen sich je Werkstatt über `waConfig` (`templates: { hu, service }`) setzen.
 
 ## Was der Assistent darf – und was nicht

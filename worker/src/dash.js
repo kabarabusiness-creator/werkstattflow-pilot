@@ -320,7 +320,7 @@ export async function handleFunction(name, body, c) {
   if (WA_FUNCTIONS.has(name)) {
     const user = await authUser();
     const code = await workshopOf(user);
-    if (name !== 'waConfig') { if (!code) throw new HttpError(403, 'no_workshop'); await h.gate(code); }
+    if (name !== 'waConfig' && name !== 'waActivate') { if (!code) throw new HttpError(403, 'no_workshop'); await h.gate(code); }
     rateLimit('wa:' + name + ':' + user.id + ':' + (body.action === 'send' ? 's' : 'p'), body.action === 'send' ? 6 : 60, 3600_000);
     return h.wa(name, body, user, code);
   }

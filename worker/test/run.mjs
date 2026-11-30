@@ -34,7 +34,7 @@ globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url); const method = init.method || 'GET';
   if (u.host.endsWith('github.io') || u.host === 'autoleitwerk.base44.app' || u.host === 'login.autoleitwerk.de') return new Response('<html></html>', { status: globalThis.SITE_STATUS || 200 });
   if (u.host === 'api.uptimerobot.com') { globalThis.UR_CALLS = (globalThis.UR_CALLS || 0) + 1; const f = new URLSearchParams(init.body); assert.equal(f.get('api_key'), 'ur-test'); return new Response(JSON.stringify(globalThis.UR_RESPONSE), { status: 200 }); }
-  if (u.host === 'graph.facebook.com') { assert.equal(init.headers.Authorization, 'Bearer WA-TOKEN'); (globalThis.WA_SENT = globalThis.WA_SENT || []).push({ path: u.pathname, body: JSON.parse(init.body) }); return new Response(globalThis.WA_FAIL ? '{"error":{"message":"Template not found"}}' : '{"messages":[{"id":"wamid.x"}]}', { status: globalThis.WA_FAIL ? 400 : 200 }); }
+  if (u.host === 'graph.facebook.com') { if (globalThis.WA_META) return globalThis.WA_META(u, init); assert.equal(init.headers.Authorization, 'Bearer WA-TOKEN'); (globalThis.WA_SENT = globalThis.WA_SENT || []).push({ path: u.pathname, body: JSON.parse(init.body) }); return new Response(globalThis.WA_FAIL ? '{"error":{"message":"Template not found"}}' : '{"messages":[{"id":"wamid.x"}]}', { status: globalThis.WA_FAIL ? 400 : 200 }); }
   if (u.host === 'api.resend.com') { assert.equal(init.headers.Authorization, 'Bearer RE_TEST'); mails.push(JSON.parse(init.body)); return new Response('{"id":"m1"}', { status: 200 }); }
   if (u.pathname.endsWith('/entities/User/me')) {
     const a = (init.headers && (init.headers.Authorization || init.headers.authorization)) || '';
@@ -1661,6 +1661,51 @@ await t('Online-Termin für Neukunden: nur freigeschaltet, freie Zeiten, Pflicht
   // (Sperre wirkt nach spätestens 30 s Zwischenspeicher; hier direkt über die frische Abfrage, weil der Zwischenspeicher noch „aus“ kennt)
   ws.is_active = false; assert.equal((await page('?k=' + key)).status, 404); ws.is_active = undefined;
   ws.enabled_modules = before;
+});
+
+await t('WhatsApp-Aktivierung: nur Admin, registrieren, Webhook, Vorlagen, Zuordnung; Fehler bleiben sichtbar', async () => {
+  const kv = new Map();
+  const PHOTOS = { get: async (k, o) => kv.has(k) ? (o && o.type === 'json' ? JSON.parse(kv.get(k)) : kv.get(k)) : null, put: async (k, v) => { kv.set(k, v); }, delete: async k => { kv.delete(k); } };
+  const E = { ...env, PHOTOS, WA_TOKEN: 'WA-TOKEN', WA_APP_SECRET: 'app-secret', ALLOWED_ORIGINS: env.ALLOWED_ORIGINS + ',https://autoleitwerk.base44.app' };
+  const ws = db.Workshop.find(w => w.code === 'AL-T1'); const before = ws.enabled_modules; ws.enabled_modules = JSON.stringify({ onlinetermin: true });
+  const fn = (body, tok = 'USER-ADMIN-xxxxxxxxxxxxxxxx', e = E) => worker.fetch(new Request('https://api.test/fn/waActivate', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://autoleitwerk.base44.app', Authorization: 'Bearer ' + tok }, body: JSON.stringify(body) }), e, ctx).then(async r => ({ status: r.status, data: await r.json() }));
+  const calls = []; let status = 'PENDING', failRegister = true, verify = '';
+  globalThis.WA_META = async (u, init) => {
+    const p = u.pathname.replace(/^\/v[\d.]+\//, ''); const m = init.method; calls.push(m + ' ' + p);
+    const ok = x => new Response(JSON.stringify(x), { status: 200 });
+    if (p === '900000001/phone_numbers') return ok({ data: [{ id: '2220002', display_phone_number: '+49 1520 0000000', verified_name: 'Test', status }] });
+    if (p === '2220002/register') { assert.equal(JSON.parse(init.body).pin, '123456'); return failRegister ? new Response('{"error":{"message":"PIN falsch"}}', { status: 400 }) : ok({ success: true }); }
+    if (p === '900000001/subscribed_apps') return ok({ success: true });
+    if (p === 'app') return ok({ id: '555' });
+    if (p === '555/subscriptions') { const f = new URLSearchParams(init.body); assert.equal(f.get('access_token'), '555|app-secret'); assert.equal(f.get('callback_url'), 'https://api.test/wa/webhook'); assert.equal(f.get('fields'), 'messages'); verify = f.get('verify_token'); return ok({ success: true }); }
+    if (p === '900000001/message_templates' && m === 'GET') return ok({ data: [{ name: 'al_hu_erinnerung', status: 'APPROVED' }] });
+    if (p === '900000001/message_templates') { const b = JSON.parse(init.body); assert.equal(b.name, 'al_service_erinnerung'); assert.ok(!/\}\}\s*$/.test(b.components[0].text) && !/^\{\{/.test(b.components[0].text)); assert.equal(b.components[0].example.body_text[0].length, 4); return ok({ status: 'PENDING' }); }
+    throw new Error('unerwartet ' + m + ' ' + p);
+  };
+  try {
+    const body = { workshop_code: 'al-t1', waba_id: '900000001', pin: '123456' };
+    assert.equal((await fn(body, 'USER-AL-T1-xxxxxxxxxxxxxxxx')).status, 403);
+    assert.equal((await fn(body, undefined, { ...E, WA_APP_SECRET: undefined })).status, 503);
+    assert.equal((await fn({ ...body, pin: '' })).status, 400, 'PIN nötig');
+    assert.equal((await fn({ ...body, phone_number_id: '9999999' })).status, 400, 'fremde Nummer');
+    // Registrierung scheitert → Rest läuft, aber keine Zuordnung
+    let r = await fn(body);
+    assert.equal(r.status, 200, JSON.stringify(r.data)); assert.equal(r.data.ok, false); assert.equal(r.data.steps[0].detail, 'PIN falsch');
+    assert.equal(kv.has('wa:cfg:AL-T1'), false);
+    failRegister = false; r = await fn(body);
+    assert.equal(r.data.ok, true, JSON.stringify(r.data)); assert.equal(r.data.steps.length, 5);
+    assert.equal(JSON.parse(kv.get('wa:pn:2220002')), 'AL-T1');
+    assert.deepEqual(JSON.parse(ws.enabled_modules), { onlinetermin: true, whatsapp: true });
+    assert.ok(![...kv.values()].some(v => v.includes('123456')), 'PIN nicht gespeichert');
+    // abgeleitetes Bestätigungs-Wort passt zum Webhook
+    assert.ok(verify.length >= 32);
+    const v = await worker.fetch(new Request('https://api.test/wa/webhook?hub.mode=subscribe&hub.challenge=7&hub.verify_token=' + verify), E, ctx);
+    assert.equal(v.status, 200);
+    // schon verbunden → nicht erneut registrieren
+    status = 'CONNECTED'; calls.length = 0; r = await fn({ ...body, pin: '' });
+    assert.equal(r.data.ok, true); assert.ok(!calls.some(c => c.endsWith('/register')));
+    assert.equal((await fn({ ...body, workshop_code: 'AL-T2' })).status, db.Workshop.some(w => w.code === 'AL-T2') ? 409 : 404);
+  } finally { delete globalThis.WA_META; ws.enabled_modules = before; }
 });
 
 await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eigene Nummer, Termin, Übergabe, STOP, Erinnerungen', async () => {

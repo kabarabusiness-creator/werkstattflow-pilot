@@ -7,13 +7,14 @@
 // 2) HU-/Service-Erinnerungen als von Meta freigegebene Vorlagen – nur an Kunden mit Werbe-Einwilligung,
 //    Abmeldung per „STOP“. Antworten darauf landen wieder bei der KI (z. B. Termin vereinbaren).
 //
-// Einrichtung: Secrets WA_TOKEN (System-User-Token), WA_APP_SECRET (Signaturprüfung), WA_VERIFY_TOKEN
-// (Webhook-Bestätigung). Je Werkstatt: Modul „whatsapp“ in der CEO-Konsole an + Nummer per waConfig.
+// Einrichtung: Secrets WA_TOKEN (System-User-Token) und WA_APP_SECRET (Signaturprüfung); WA_VERIFY_TOKEN
+// ist optional. Je Werkstatt ein Aufruf von waActivate (Dashboard): Nummer registrieren, Webhook,
+// Vorlagen, Modul „whatsapp“ und Zuordnung. waConfig ändert/entfernt nur die Zuordnung.
 // Gespräche liegen 30 Tage im KV-Speicher (nur letzte 20 Nachrichten), danach automatisch gelöscht.
 
 import { runAi, parseJsonLoose, TEXT_MODEL } from './ai.js';
 
-export const WA_FUNCTIONS = new Set(['waStatus', 'waConfig', 'waReminder']);
+export const WA_FUNCTIONS = new Set(['waStatus', 'waConfig', 'waActivate', 'waReminder']);
 const GRAPH = env => `https://graph.facebook.com/${env.WA_GRAPH_VERSION || 'v23.0'}`;
 const CONV_TTL = 30 * 86400;
 const MAX_HISTORY = 20;
@@ -27,6 +28,13 @@ const STATUS_DE = {
 const WEEKDAY = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 const OPTOUT_RE = /^\s*(stop+|abmelden|abbestellen|keine\s+(werbung|erinnerungen?|nachrichten))\s*[.!]?\s*$/i;
 export const DEFAULT_TEMPLATES = { hu: 'al_hu_erinnerung', service: 'al_service_erinnerung' };
+// Texte der Erinnerungs-Vorlagen (Meta erlaubt keinen Platzhalter am Anfang oder Ende des Textes)
+const TEMPLATE_FOOTER = 'Keine Erinnerungen mehr? Antworten Sie STOP.';
+export const TEMPLATE_TEXTS = {
+  hu: 'Hallo {{1}}, die Hauptuntersuchung (HU/AU) für Ihr Fahrzeug {{2}} ist am {{3}} fällig. Sollen wir einen Termin für Sie eintragen? Antworten Sie einfach hier. Viele Grüße von {{4}}, Ihrer Kfz-Werkstatt.',
+  service: 'Hallo {{1}}, der nächste Service für Ihr Fahrzeug {{2}} ist am {{3}} fällig. Regelmäßige Wartung schützt vor teuren Schäden. Wann passt es Ihnen? Antworten Sie einfach hier. Viele Grüße von {{4}}, Ihrer Kfz-Werkstatt.',
+};
+const TEMPLATE_EXAMPLE = ['Frau Muster', 'AB-CD 123', '15.01.2027', 'Autohaus Beispiel'];
 
 // Telefonnummer → WhatsApp-ID (nur Ziffern, mit Ländervorwahl, deutsche Nummern ohne Vorwahl → 49…)
 export function waId(s) {
@@ -49,11 +57,18 @@ async function kvPut(env, key, val, ttl) { if (env.PHOTOS) await env.PHOTOS.put(
 export const waConfigOf = (env, code) => kvJson(env, cfgKey(code));
 
 /* ---------- Meta Cloud API ---------- */
-async function graph(env, path, payload) {
+async function graph(env, path, payload, { method = 'POST', form } = {}) {
   if (!env.WA_TOKEN) throw new Error('wa_not_configured');
-  const res = await fetch(`${GRAPH(env)}/${path}`, { method: 'POST', headers: { Authorization: `Bearer ${env.WA_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const init = form
+    ? { method, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString() }
+    : { method, headers: { Authorization: `Bearer ${env.WA_TOKEN}`, ...(payload ? { 'Content-Type': 'application/json' } : {}) }, ...(payload ? { body: JSON.stringify(payload) } : {}) };
+  const res = await fetch(`${GRAPH(env)}/${path}`, init);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) { const msg = (data && data.error && data.error.message) || `HTTP ${res.status}`; console.log('wa_error', res.status, String(msg).slice(0, 300)); const e = new Error(msg); e.status = res.status; throw e; }
+  if (!res.ok) {
+    const er = (data && data.error) || {};
+    const msg = er.error_user_msg || er.message || `HTTP ${res.status}`; console.log('wa_error', res.status, String(msg).slice(0, 300));
+    const e = new Error(msg); e.status = res.status; e.code = er.code; throw e;
+  }
   return data;
 }
 export const sendText = (env, pn, to, text) => graph(env, `${pn}/messages`, { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { preview_url: false, body: String(text).slice(0, 1500) } });
@@ -66,6 +81,13 @@ async function hmacHex(secret, body) {
   const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body));
   return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
+// Bestätigungs-Wort für den Webhook: eigenes Secret, sonst aus dem Admin-Schlüssel abgeleitet
+export async function waVerifyToken(env) {
+  if (env.WA_VERIFY_TOKEN) return env.WA_VERIFY_TOKEN;
+  if (!env.ADMIN_KEY) return '';
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${env.ADMIN_KEY}|wa-verify`));
+  return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
+}
 function sameHex(a, b) { if (a.length !== b.length) return false; let x = 0; for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i); return x === 0; }
 
 /* ---------- Webhook ---------- */
@@ -73,7 +95,8 @@ export async function waWebhook(d, env, request, ctx) {
   const url = new URL(request.url);
   if (request.method === 'GET') {
     // Bestätigung beim Einrichten des Webhooks in der Meta-App
-    const ok = env.WA_VERIFY_TOKEN && url.searchParams.get('hub.mode') === 'subscribe' && url.searchParams.get('hub.verify_token') === env.WA_VERIFY_TOKEN;
+    const token = await waVerifyToken(env);
+    const ok = !!token && url.searchParams.get('hub.mode') === 'subscribe' && url.searchParams.get('hub.verify_token') === token;
     return new Response(ok ? String(url.searchParams.get('hub.challenge') || '') : 'forbidden', { status: ok ? 200 : 403 });
   }
   if (request.method !== 'POST') return new Response('method', { status: 405 });
@@ -264,9 +287,85 @@ ${facts}`;
   return [{ role: 'system', content: system }, ...hist];
 }
 
+/* ---------- Aktivierung: alle Meta-Schritte für eine Nummer ---------- */
+// Jeder Schritt wird einzeln gemeldet; erneutes Ausführen ist unschädlich. Die PIN wird nicht gespeichert.
+async function waActivate(body, d) {
+  const { env, HttpError, db } = d;
+  const fail = (status, error, message) => { throw new HttpError(status, error, { message }); };
+  if (!env.PHOTOS) fail(503, 'not_available', 'Der Speicher des Servers ist nicht verfügbar.');
+  const missing = ['WA_TOKEN', 'WA_APP_SECRET'].filter(k => !env[k]);
+  if (missing.length) fail(503, 'not_available', `In Cloudflare fehlt noch: ${missing.join(' und ')}.`);
+  const code = String(body.workshop_code || '').trim().toUpperCase();
+  const waba = String(body.waba_id || '').trim();
+  const pin = String(body.pin || '').trim();
+  let pn = String(body.phone_number_id || '').trim();
+  if (!/^[A-Z0-9-]{3,20}$/.test(code)) fail(400, 'params', 'Bitte den Werkstatt-Code angeben.');
+  if (!/^\d{6,25}$/.test(waba)) fail(400, 'params', 'Bitte die WhatsApp-Business-Account-ID (nur Ziffern) angeben.');
+  if (pn && !/^\d{6,25}$/.test(pn)) fail(400, 'params', 'Die Phone-Number-ID besteht nur aus Ziffern.');
+  if (pin && !/^\d{6}$/.test(pin)) fail(400, 'params', 'Die PIN muss aus genau 6 Ziffern bestehen.');
+  const ws = (await db.list('Workshop', { code }, { limit: 1 }).catch(() => []))[0];
+  if (!ws) fail(404, 'not_found', `Werkstatt ${code} nicht gefunden.`);
+  let numbers;
+  try { numbers = (await graph(env, `${waba}/phone_numbers?fields=id,display_phone_number,verified_name,status,code_verification_status&limit=100`, null, { method: 'GET' })).data || []; }
+  catch (e) { fail(502, 'meta', `Meta lehnt den Zugriff auf dieses WhatsApp-Konto ab: ${String(e.message).slice(0, 200)}`); }
+  if (!pn && numbers.length === 1) pn = String(numbers[0].id);
+  const num = numbers.find(n => String(n.id) === pn);
+  if (!num) fail(400, 'params', numbers.length ? `Bitte die Phone-Number-ID angeben. In diesem Konto: ${numbers.map(n => `${n.display_phone_number} = ${n.id}`).join(', ')}` : 'In diesem WhatsApp-Konto ist keine Nummer angelegt.');
+  const other = await kvJson(env, pnKey(pn));
+  if (other && other !== code) fail(409, 'in_use', `Diese Nummer ist schon ${other} zugeordnet.`);
+  const connected = String(num.status || '').toUpperCase() === 'CONNECTED';
+  if (!connected && !pin) fail(400, 'params', 'Die Nummer ist noch nicht registriert. Bitte eine 6-stellige PIN eingeben.');
+
+  const steps = [];
+  const step = async (label, fn) => {
+    try { const detail = await fn(); steps.push({ label, ok: true, detail: detail || 'erledigt' }); return true; }
+    catch (e) { steps.push({ label, ok: false, detail: String(e.message || e).slice(0, 240) }); return false; }
+  };
+  const registered = await step('Nummer registrieren', async () => {
+    if (connected) return 'war schon registriert';
+    await graph(env, `${pn}/register`, { messaging_product: 'whatsapp', pin });
+  });
+  await step('App mit dem WhatsApp-Konto verbinden', async () => { await graph(env, `${waba}/subscribed_apps`); });
+  await step('Webhook für eingehende Nachrichten', async () => {
+    const app = await graph(env, 'app', null, { method: 'GET' });
+    if (!app.id) throw new Error('App-ID nicht ermittelbar.');
+    await graph(env, `${app.id}/subscriptions`, null, { form: { object: 'whatsapp_business_account', callback_url: `${d.origin}/wa/webhook`, fields: 'messages', verify_token: await waVerifyToken(env), access_token: `${app.id}|${env.WA_APP_SECRET}` } });
+  });
+  const old = await waConfigOf(env, code);
+  const templates = { ...DEFAULT_TEMPLATES, ...((old && old.templates) || {}) };
+  await step('Erinnerungs-Vorlagen', async () => {
+    const have = (await graph(env, `${waba}/message_templates?fields=name,status,language&limit=200`, null, { method: 'GET' })).data || [];
+    const out = [];
+    for (const kind of Object.keys(DEFAULT_TEMPLATES)) {
+      const name = templates[kind];
+      const found = have.find(t => t.name === name);
+      if (found) { out.push(`${name}: vorhanden (${found.status})`); continue; }
+      const r = await graph(env, `${waba}/message_templates`, { name, language: 'de', category: 'MARKETING', components: [
+        { type: 'BODY', text: TEMPLATE_TEXTS[kind], example: { body_text: [TEMPLATE_EXAMPLE] } }, { type: 'FOOTER', text: TEMPLATE_FOOTER }] });
+      out.push(`${name}: eingereicht (${r.status || 'PENDING'})`);
+    }
+    return out.join(', ');
+  });
+  // Zuordnen erst, wenn die Nummer wirklich registriert ist
+  if (registered) {
+    await step(`Werkstatt ${code} verbinden und freischalten`, async () => {
+      const cfg = { phone_number_id: pn, waba_id: waba, display_phone: clean(num.display_phone_number, 30), templates, lang: (old && old.lang) || 'de', updated_at: d.nowIso() };
+      if (old && old.phone_number_id !== pn) await env.PHOTOS.delete(pnKey(old.phone_number_id));
+      await kvPut(env, cfgKey(code), cfg); await kvPut(env, pnKey(pn), code);
+      const m = d.parseModules(ws); m.whatsapp = true;
+      await db.update('Workshop', ws.id, { enabled_modules: JSON.stringify(m) }); d.invalidate('Workshop');
+    });
+  }
+  return { ok: steps.every(s => s.ok), steps, display_phone: num.display_phone_number || '', verified_name: num.verified_name || '' };
+}
+
 /* ---------- Dashboard-Funktionen ---------- */
 export async function waFunction(name, body, user, code, d) {
   const { env, HttpError } = d;
+  if (name === 'waActivate') {
+    if (user.role !== 'admin') throw new HttpError(403, 'forbidden');
+    return waActivate(body, d);
+  }
   if (name === 'waConfig') {
     // Nur Plattform-Admins (AutoLeitwerk) verbinden eine Nummer mit einer Werkstatt
     if (user.role !== 'admin') throw new HttpError(403, 'forbidden');
