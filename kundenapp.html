@@ -224,10 +224,14 @@
 const API_WORKER = 'https://werkstattflow-pilot.werkstattflow.workers.dev';   // eigener Server, z. B. 'https://autoleitwerk-api.<konto>.workers.dev' – leer = Base44-Funktionen
 const API_BASE = (()=>{
   try{
-    const q = new URLSearchParams(location.search).get('api');
+    // Nur eigene Server zulassen – sonst könnte ein präparierter Link PIN oder Portal-Token umleiten
+    const ok = u => /^https:\/\/(werkstattflow-pilot\.werkstattflow\.workers\.dev|autoleitwerk\.base44\.app\/functions)$/.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(u);
+    const q = (new URLSearchParams(location.search).get('api') || '').replace(/\/+$/,'');
     if(q === 'reset') localStorage.removeItem('autoleitwerk.apiBase');
-    else if(q && (/^https:\/\/[a-z0-9.-]+(\/[\w/-]*)?$/i.test(q) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(q))) localStorage.setItem('autoleitwerk.apiBase', q.replace(/\/+$/,''));
-    const o = localStorage.getItem('autoleitwerk.apiBase'); if(o) return o;
+    else if(q && ok(q)) localStorage.setItem('autoleitwerk.apiBase', q);
+    const o = localStorage.getItem('autoleitwerk.apiBase');
+    if(o && ok(o)) return o;
+    if(o) localStorage.removeItem('autoleitwerk.apiBase');
   }catch(_){}
   return API_WORKER || 'https://autoleitwerk.base44.app/functions';
 })();
