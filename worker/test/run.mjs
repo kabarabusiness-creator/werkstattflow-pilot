@@ -1922,6 +1922,8 @@ await t('Belege per WhatsApp: nur verbundene Nummern, Tarif, Foto/PDF, Doppelung
     // Tarif Start: kein Link
     assert.equal((await fn({ action: 'link' })).status, 403);
     ws.plan = 'professional';
+    const viaStatus = await worker.fetch(new Request('https://api.test/fn/waStatus', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://autoleitwerk.base44.app', Authorization: 'Bearer USER-AL-T1-xxxxxxxxxxxxxxxx' }, body: JSON.stringify({ belege: 'status' }) }), E, ctx).then(r => r.json());
+    assert.equal(viaStatus.allowed, true); assert.deepEqual(viaStatus.uploaders, []);
     const link = await fn({ action: 'link' });
     assert.equal(link.status, 200, JSON.stringify(link.data));
     const text = new URL(link.data.link).searchParams.get('text');
