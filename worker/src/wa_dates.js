@@ -44,18 +44,41 @@ export function parseWhen(input, today) {
   } else if (out.date && wdIndex >= 0 && weekday(out.date) !== wdIndex) out.wrongWeekday = true;
 
   const time = (h, min) => { let hour = +h; if (hour >= 1 && hour <= 6) hour += 12; if (hour <= 23 && +min <= 59) out.time = `${pad(hour)}:${pad(+min)}`; };
-  let x = t.match(/(?<!\d)(\d{1,2})\s*:\s*(\d{2})(?!\d)/) || t.match(/(?<!\d)(\d{1,2})\.(\d{2})\s*(?:uhr|h\b)/);
+  // 12:30 · 12,30uhr · 12.30 Uhr · „morgen 12,30“ (aber nicht „59,00 €“) · halb 3
+  let x = t.match(/(?<!\d)(\d{1,2})\s*:\s*(\d{2})(?!\d)/) || t.match(/(?<!\d)(\d{1,2})[.,](\d{2})\s*(?:uhr|h\b)/)
+    || t.match(/(?<![\d.,])([6-9]|1\d)[.,](00|15|30|45)(?![\d.,]|\s*(?:€|euro|eur|liter|l\b|%))/);
   if (x) time(x[1], x[2]);
+  else if ((x = t.match(/(?<![a-zäöüß])halb (\d{1,2})(?!\d)/))) time((+x[1] <= 6 ? +x[1] + 12 : +x[1]) - 1, 30);
   else if ((x = t.match(/(?<!\d)(\d{1,2})\s*uhr(?:\s*(\d{2}))?/))) time(x[1], x[2] || 0);
   else if ((x = t.match(/(?<![a-zäöüß])(?:um|gegen|ab) (\d{1,2})(?![\d.€%])/))) time(x[1], 0);
   if (/nachmittag|abends/.test(t)) out.part = 'pm'; else if (/vormittag|morgens|(?<![a-zäöüß])früh(?![a-zäöüß])/.test(t)) out.part = 'am';
   // Was bleibt außer Zeitangaben übrig? (kurze Nachrichten wie „am 3.12. um 10“ sind eindeutig)
-  out.rest = t.replace(/(\d{1,2}[:.]\d{2}|\d{1,2}\s*uhr|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|übermorgen|morgen|heute|nächste[nr]? woche|vormittags?|nachmittags?|(?<![a-zäöüß])(am|um|den|dem|gegen|ab|dann|bitte|lieber|oder|und|geht|passt|auch|ok|ja)(?![a-zäöüß])|[^a-zäöüß0-9])/g, '');
+  out.rest = t.replace(/(\d{1,2}[:.,]\d{2}|\d{1,2}\s*uhr|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|übermorgen|morgen|heute|nächste[nr]? woche|vormittags?|nachmittags?|(?<![a-zäöüß])(am|um|den|dem|gegen|ab|dann|bitte|lieber|oder|und|geht|passt|auch|ok|ja)(?![a-zäöüß])|[^a-zäöüß0-9])/g, '');
   return out;
 }
 
 const TOPICS = [[/reifen|räder|radwechsel/i, 'Reifenwechsel'], [/inspektion|wartung|kundendienst/i, 'Inspektion'], [/öl[ -]?(wechsel|service)/i, 'Ölwechsel'], [/brems/i, 'Bremsen'],
   [/(?<![a-zäöüß])(tüv|hu)(?![a-zäöüß])|hauptuntersuchung/i, 'HU/AU'], [/klima/i, 'Klimaanlage'], [/diagnose|warnleuchte|kontrollleuchte|fehlerspeicher/i, 'Diagnose'], [/batterie/i, 'Batterie']];
+
+const BRANDS = /(?<![a-zäöüß])(alfa romeo|land rover|mercedes[ -]benz|mercedes|bmw|vw|volkswagen|audi|opel|ford|skoda|škoda|seat|cupra|renault|dacia|peugeot|citroen|citroën|fiat|toyota|mazda|nissan|honda|hyundai|kia|volvo|porsche|mini|smart|suzuki|mitsubishi|tesla|jeep|lexus|subaru|chevrolet|jaguar)(?![a-zäöüß])/i;
+const NO_MODEL = /^(am|um|für|zum|zur|bis|ab|heute|morgen|übermorgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|nächste\w*|und|mit|bitte|termin|reifen\w*|inspektion|ölwechsel|tüv|hu|brems\w*|ich|der|die|das|ist|hat|braucht|\d{1,2}[.:,]\d.*|\d{1,2}uhr|uhr)$/i;
+
+// Im Satz genanntes Fahrzeug: „… für morgen BMW 116d E85“ → { brand: 'BMW', model: '116d E85' }
+export function findCar(text) {
+  const m = String(text || '').match(BRANDS);
+  if (!m) return null;
+  const words = [];
+  for (const w of String(text).slice(m.index + m[0].length).trim().split(/\s+/)) {
+    const clean = w.replace(/[,;.!?]+$/, '');
+    if (!clean || NO_MODEL.test(clean) || words.length >= 3 || !/^[a-z0-9äöü-]{1,10}$/i.test(clean)) break;
+    words.push(/\d/.test(clean) && /^[a-z]\d+$/i.test(clean) ? clean.toUpperCase() : clean);
+    if (clean !== w) break;
+  }
+  if (!words.length) return null;
+  const b = m[1].toLowerCase();
+  const brand = ['bmw', 'vw', 'kia'].includes(b) ? b.toUpperCase().replace('KIA', 'Kia') : b.replace(/(^|[ -])\p{L}/gu, c => c.toUpperCase());
+  return { brand, model: words.join(' '), plate: '' };
+}
 
 // { service } = genau eine passende Leistung, { note } = Thema erkannt, aber nicht eindeutig
 export function findService(text, services) {

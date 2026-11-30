@@ -15,7 +15,7 @@
 
 import { receiptMessage, receiptFunction, receiptNumber } from './wa_receipts.js';
 import { runAi, parseJsonLoose, withTimeout, TEXT_MODEL, CHAT_MODEL } from './ai.js';
-import { parseWhen, findService, MONTH_NAME } from './wa_dates.js';
+import { parseWhen, findService, findCar, MONTH_NAME } from './wa_dates.js';
 
 export const WA_FUNCTIONS = new Set(['waStatus', 'waConfig', 'waActivate', 'waReminder', 'waBelege']);
 const GRAPH = env => `https://graph.facebook.com/${env.WA_GRAPH_VERSION || 'v23.0'}`;
@@ -373,8 +373,8 @@ async function onFlowText(s) {
 /* ---------- Termin buchen (geführt, ohne KI) ---------- */
 function startBooking(s, serviceId, note) {
   const { conv, services, ctx, d } = s;
-  const prev = conv.flow && conv.flow.step === 'service' ? conv.flow : {};
-  const kept = Object.fromEntries(['date', 'time', 'wantDate', 'wantTime'].filter(k => prev[k]).map(k => [k, prev[k]]));
+  const prev = conv.flow && (!conv.flow.step || conv.flow.step === 'service') ? conv.flow : {};
+  const kept = Object.fromEntries(['date', 'time', 'wantDate', 'wantTime', 'car'].filter(k => prev[k]).map(k => [k, prev[k]]));
   const flow = conv.flow = { ...kept, name: ctx.customerName || '', ...(note ? { note } : (conv.flow && conv.flow.note ? { note: conv.flow.note } : {})), at: d.nowIso() };
   if (serviceId) {
     const x = services.find(y => String(y.id) === serviceId);
@@ -398,6 +398,7 @@ function askService(s) {
 // Fragen, die trotz Datum keine Buchung sind, beantwortet die KI
 const NOT_BOOKING_RE = /kostet|kosten|preis|wie lange|dauert|geöffnet|öffnungszeit|(habt|haben)\b.{0,25}\b(offen|auf)\b|fertig|abhol|absag|verschieb|stornier|rechnung|zugelassen|baujahr/i;
 const BOOK_WORD_RE = /termin|buch|reservier|vorbei ?(komm|bring)|einplanen|eintragen|(?<![a-zäöüß])(frei|zeit|passt|geht)(?![a-zäöüß])/i;
+const WISH_RE = /brauch|möcht|hätte gern|würde gern|wollte|(?<![a-zäöüß])will(?![a-zäöüß])|machen lassen/i;
 const NEXT_RE = /(nächste[rnms]?|früheste[rnms]?|frühestens|alternativ|ander(e|en|er) (termin|zeit|uhrzeit)|was (ist|wäre) (sonst )?(noch )?frei|wann (ist|wäre|habt|haben|geht|ginge|kann|könnte))/i;
 const toMin = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
 const short = iso => `${WEEKDAY[dow(iso)]} ${iso.slice(8)}.${iso.slice(5, 7)}.`;
@@ -413,12 +414,12 @@ async function onWhen(s) {
   if (!hasWhen && !next) {
     // „Ich brauche einen Termin für Reifenwechsel“ bzw. Antwort auf die Frage nach der Leistung
     const answers = flow && flow.step === 'service' && text.length < 60 && !text.includes('?');
-    if (found.service && (answers || (!flow && /termin/i.test(text)))) { await startBooking(s, found.service.id); return true; }
+    if (found.service && (answers || (!flow && !text.includes('?') && (/termin/i.test(text) || WISH_RE.test(text))))) { rememberCar(s, conv.flow = conv.flow || { at: d.nowIso() }, true); await startBooking(s, found.service.id); return true; }
     return false;
   }
   // Zeitangabe in einer längeren Nachricht ohne Buchungswunsch („seit Montag quietscht es“) ist kein Termin
   const wishLike = text.length < 45 && !text.includes('?') && !/seit|gestern|letzte/i.test(text);
-  if (!next && !flow && !BOOK_WORD_RE.test(text) && when.rest.length > 6 && !(wishLike && (found.service || found.note))) return false;
+  if (!next && !flow && !BOOK_WORD_RE.test(text) && when.rest.length > 6 && !((wishLike || WISH_RE.test(text)) && (found.service || found.note))) return false;
   if (!next && flow && ['name', 'car', 'plate', 'vehicle'].includes(flow.step) && !BOOK_WORD_RE.test(text) && when.rest.length > 6) return false;
 
   const f = conv.flow = conv.flow || { name: s.ctx.customerName || '' };
@@ -426,6 +427,7 @@ async function onWhen(s) {
   if (found.service) Object.assign(f, { serviceId: found.service.id, serviceName: found.service.name, minutes: found.service.estimated_duration_minutes || 30, category: found.service.category || '' });
   else if (found.note && !f.serviceName) Object.assign(f, { serviceName: found.note, category: found.note === 'Reifenwechsel' ? 'reifen' : found.note === 'Inspektion' ? 'inspektion' : '' });
   if (when.time) f.wantTime = when.time;
+  rememberCar(s, f);
   const days = await freeSlotsAhead(d, s.code, HORIZON);
 
   if (when.invalid) {
@@ -451,18 +453,36 @@ async function onWhen(s) {
   if (!day.times.length) return offer(s, days, date, f.wantTime, `Am ${dayLabel(date)} ist leider alles ausgebucht.`), true;
   if (f.wantTime) {
     if (day.times.includes(f.wantTime) && !hint) { f.date = date; f.time = f.wantTime; await proceed(s); return true; }
-    return offer(s, days, date, f.wantTime, hint + (day.times.includes(f.wantTime) ? 'Soll ich diesen Termin nehmen?' : `Am ${dayLabel(date)} um ${f.wantTime} Uhr ist nichts frei.`)), true;
+    const why = day.times.includes(f.wantTime) ? 'Soll ich diesen Termin nehmen?'
+      : d.TIME_SLOTS.includes(f.wantTime) ? `Am ${dayLabel(date)} um ${f.wantTime} Uhr ist nichts frei.`
+      : `Um ${f.wantTime} Uhr vergeben wir keine Termine – online buchbar sind ${slotRanges(d.TIME_SLOTS)} Uhr.`;
+    return offer(s, days, date, f.wantTime, hint + why), true;
   }
   f.date = date;
   if (f.serviceName === undefined && services.length) { await askService(s); return true; }
   await askTime(s, when.part === 'pm' ? Math.max(0, day.times.findIndex(t => t >= '13:00')) : 0);
   return true;
 }
+// Im Satz genanntes Fahrzeug übernehmen; passt genau ein eigenes dazu, wird dieses verwendet
+function rememberCar(s, f, force) {
+  if (!force && ['name', 'plate'].includes(f.step)) return;
+  const car = findCar(s.text);
+  if (!car) return;
+  const norm = v => String(v).toLowerCase().replace(/[^a-z0-9äöü]/g, '');
+  const own = s.ctx.cars.filter(v => norm(carName(v)) && norm(carName(car)).startsWith(norm(carName(v))));
+  f.car = own.length === 1 ? { ...own[0] } : car;
+}
 // Datum und Uhrzeit stehen: noch fehlende Angaben erfragen, dann bestätigen lassen
 function proceed(s) {
   const f = s.conv.flow;
   if (f.serviceName === undefined && s.services.length) return askService(s);
   return nextStep(s);
+}
+// ['08:00', …, '11:30', '13:00', …] → „08:00–11:30 und 13:00–15:30“
+function slotRanges(slots) {
+  const ranges = [];
+  for (const t of slots) { const r = ranges.at(-1); if (r && toMin(t) - toMin(r[1]) <= 30) r[1] = t; else ranges.push([t, t]); }
+  return ranges.map(r => r.join('–')).join(' und ');
 }
 // Die nächstliegenden freien Termine zum Antippen anbieten
 function offer(s, days, from, time, lead, asked) {
@@ -615,7 +635,13 @@ async function toTeam(s) {
 }
 
 /* ---------- Freie Fragen (KI) ---------- */
-async function askAi(d, env, messages) {
+// Auch leicht kaputtes JSON (echte Zeilenumbrüche, abgeschnitten) liefert noch die Antwort
+function looseReply(text) {
+  const m = typeof text === 'string' && text.match(/"reply"\s*:\s*"((?:[^"\\]|\\[\s\S])*)"?/);
+  const reply = m && m[1].replace(/\\n/g, '\n').replace(/\\(["\\/])/g, '$1').trim();
+  return reply ? { reply, action: 'none' } : null;
+}
+async function askAi(d, env, messages, fails = []) {
   for (const model of [CHAT_MODEL, TEXT_MODEL]) {
     try {
       const r = await withTimeout(runAi(env, model, { messages, max_tokens: 450, temperature: 0.4 }), AI_TIMEOUT_MS);
@@ -625,8 +651,10 @@ async function askAi(d, env, messages) {
       if (out && typeof out.reply === 'string' && out.reply.trim()) return out;
       // Antwort ohne JSON: als reine Textantwort verwenden (löst nie eine Aktion aus)
       if (typeof text === 'string' && text && !/[{}]/.test(text)) return { reply: text, action: 'none' };
+      const saved = looseReply(text); if (saved) return saved;
+      fails.push(`${model.split('/').pop()}: unlesbar`);
       console.log('wa_ai_unreadable', model, String(typeof text === 'string' ? text : JSON.stringify(text)).slice(0, 200));
-    } catch (e) { console.log('wa_ai_error', model, String((e && e.extra && e.extra.message) || e).slice(0, 200)); }
+    } catch (e) { fails.push(`${model.split('/').pop()}: ${String((e && e.extra && e.extra.message) || (e && e.message) || e).slice(0, 120)}`); console.log('wa_ai_error', model, String((e && e.extra && e.extra.message) || e).slice(0, 200)); }
   }
   return null;
 }
@@ -634,9 +662,12 @@ async function askAi(d, env, messages) {
 async function answerWithAi(s) {
   const { d, env, code, from, conv, info, ctx, reply, services, content } = s;
   const slots = await freeSlotsAhead(d, code, 6);
-  const out = await askAi(d, env, buildPrompt(info, ctx, slots, conv, d, services, content));
+  const fails = [];
+  const out = await askAi(d, env, buildPrompt(info, ctx, slots, conv, d, services, content), fails);
   if (!out) {
-    if (d.logError) d.logError('wa_ai', new Error(`KI ohne Antwort (${code})`));
+    if (d.logError) d.logError('wa_ai', new Error(`KI ohne Antwort (${code}) – ${fails.join(' | ')}`));
+    // Läuft eine Buchung, nicht ans Team abgeben, sondern beim offenen Schritt weitermachen
+    if (conv.flow) { await reply('Das habe ich nicht ganz verstanden.'); return proceed(s); }
     await handoff(d, env, code, info, from, conv, 'Die KI konnte gerade nicht antworten');
     return reply(`Das konnte ich gerade nicht beantworten. Ich habe Ihre Nachricht an das Team von ${info.name} weitergegeben. Hier können Sie direkt weitermachen:`, MENU);
   }

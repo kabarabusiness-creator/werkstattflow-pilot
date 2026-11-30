@@ -1888,12 +1888,22 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
     await hook(msg('Tim Test', Q)); await hook(msg('VW Polo, AB-TT 1', Q)); assert.match(texts().at(-1), /15:00 Uhr/); assert.match(texts().at(-1), /Inspektion/);
     await tap('cancel', Q);
     await hook(msg(`Mittwoch ${de(wed)} 14:35 Inspektion`, Q));
-    assert.match(texts().at(-1), /um 14:35 Uhr ist nichts frei/); assert.match(texts().at(-1), /14:30 Uhr/); assert.match(btn()[0].id, new RegExp(`^slot:${wed}\\|14:30$`));
+    assert.match(texts().at(-1), /Um 14:35 Uhr vergeben wir keine Termine/); assert.match(texts().at(-1), /14:30 Uhr/); assert.match(btn()[0].id, new RegExp(`^slot:${wed}\\|14:30$`));
     for (const b of btn()) assert.ok(b.title.length <= 20, b.title);
     await hook(msg('Wann ist der nächste zu dem Datum?', Q)); assert.match(texts().at(-1), /Am nächsten passen/); assert.match(texts().at(-1), /14:30 Uhr/);
     await tap(btn()[0].id, Q); assert.match(texts().at(-1), /Namen/);
     await tap('cancel', Q);
     await hook(msg('Ich brauche einen Termin für eine Inspektion', Q)); assert.equal(last().interactive.type, 'list'); assert.match(texts().at(-1), /an welchem Tag/);
+    await tap('cancel', Q);
+    // Reifenwechsel „für morgen“ mit Fahrzeug, Uhrzeit mit Komma, Mittagspause
+    await hook(msg(`Ich brauch eine Inspektion für ${de(wed)} bmw 116d e85`, Q)); assert.match(texts().at(-1), /Welche Uhrzeit/);
+    await hook(msg('12,30uhr', Q)); assert.match(texts().at(-1), /Um 12:30 Uhr vergeben wir keine Termine – online buchbar sind 08:00–11:30 und 13:00–15:30/); assert.match(texts().at(-1), /11:30 Uhr/); assert.match(texts().at(-1), /13:00 Uhr/);
+    await hook(msg(`${de(wed)} 13,00`, Q)); assert.match(texts().at(-1), /Namen/);
+    await hook(msg('Tim Test', Q)); assert.match(texts().at(-1), /Kennzeichen/, 'Fahrzeug aus der ersten Nachricht übernommen');
+    await hook(msg('AB-TT 2', Q)); assert.match(texts().at(-1), /BMW 116d E85 · AB-TT 2/); assert.match(texts().at(-1), /13:00 Uhr/);
+    // KI-Ausfall mitten in der Buchung → Schritt wiederholen statt ans Team
+    { const keepAi = E.AI; env.AI = E.AI = { async run() { throw new Error('aus'); } }; const n = mails.length;
+      await hook(msg('blubb blubb?', Q)); assert.match(texts().at(-1), /Bitte kurz prüfen/); assert.equal(mails.length, n); env.AI = E.AI = keepAi; }
     await tap('cancel', Q);
     assert.equal(prompts.length, pq, 'Terminwünsche brauchen keine KI');
     // Fragen mit Zeitangabe bleiben Sache der KI
