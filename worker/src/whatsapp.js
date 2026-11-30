@@ -191,13 +191,16 @@ function chatStub(env, code, from) {
   try { if (ns.jurisdiction) ns = ns.jurisdiction('eu'); } catch { /* lokal nicht verfügbar */ }
   return ns.get(ns.idFromName(convKey(code, from)));
 }
+// Fällt das Durable Object aus, antwortet der Assistent trotzdem (dann über KV)
 async function loadConv(env, code, from) {
-  if (!env.WA_CHAT) return kvJson(env, convKey(code, from));
-  return (await chatStub(env, code, from).fetch('https://chat/')).json();
+  if (env.WA_CHAT) try { return await (await chatStub(env, code, from).fetch('https://chat/')).json(); }
+  catch (e) { console.log('wa_chat_load', String(e.message || e).slice(0, 200)); }
+  return kvJson(env, convKey(code, from));
 }
 async function saveConv(env, code, from, conv) {
-  if (!env.WA_CHAT) return kvPut(env, convKey(code, from), conv, CONV_TTL);
-  await chatStub(env, code, from).fetch('https://chat/', { method: 'PUT', body: JSON.stringify(conv) });
+  if (env.WA_CHAT) try { const r = await chatStub(env, code, from).fetch('https://chat/', { method: 'PUT', body: JSON.stringify(conv) }); if (r.ok) return; }
+  catch (e) { console.log('wa_chat_save', String(e.message || e).slice(0, 200)); }
+  await kvPut(env, convKey(code, from), conv, CONV_TTL);
 }
 
 async function handleMessage(d, env, pn, m, profileName) {
