@@ -1,0 +1,70 @@
+/* Datum, Uhrzeit und Anliegen direkt aus der Nachricht lesen – ohne KI, damit Terminwünsche sofort und verlässlich beantwortet werden. */
+const DAYS = ['sonntag', 'montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag'];
+const MONTHS = ['januar', 'februar', 'märz', 'april', 'mai', 'juni', 'juli', 'august', 'september', 'oktober', 'november', 'dezember'];
+export const MONTH_NAME = m => MONTHS[m - 1].replace(/^./, c => c.toUpperCase());
+const pad = n => String(n).padStart(2, '0');
+const iso = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
+const plus = (day, n) => new Date(Date.parse(day + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const weekday = day => new Date(day + 'T12:00:00Z').getUTCDay();
+const daysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+export function parseWhen(input, today) {
+  let t = ' ' + String(input || '').toLowerCase().replace(/\s+/g, ' ') + ' ';
+  const out = {};
+  const wd = t.match(/(?<![a-zäöüß])(montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag)(?![a-zäöüß])/);
+  const wdIndex = wd ? DAYS.indexOf(wd[1] === 'sonnabend' ? 'samstag' : wd[1]) : -1;
+  const setDate = (d, m, y) => {
+    if (m < 1 || m > 12 || d < 1 || d > 39) return false;
+    let year = y ? (y < 100 ? 2000 + y : y) : Number(today.slice(0, 4));
+    // Ohne Jahr: liegt das Datum weit zurück, ist das nächste Jahr gemeint
+    if (!y && iso(year, m, Math.min(d, daysIn(year, m))) < plus(today, -60)) year++;
+    if (d > daysIn(year, m)) out.invalid = { day: d, month: m, year, days: daysIn(year, m) };
+    else out.date = iso(year, m, d);
+    return true;
+  };
+  // 31.11. / 01.12.26 / 3.12.2026 (nicht „1.4 TDI“ und nicht „15.30 Uhr“)
+  for (const x of t.matchAll(/(?<![\d.])(\d{1,2})\.\s?(\d{1,2})(?:(\.)\s?(\d{4}|\d{2}(?![:.]\d))?)?(?!\d)/g)) {
+    const [all, d, m, dot, y] = x;
+    if (!dot && m.length !== 2) continue;
+    if (!dot && /^\s*(uhr|h\b)/.test(t.slice(x.index + all.length))) continue;
+    if (setDate(+d, +m, y ? +y : 0)) { t = t.replace(all, ' '); break; }
+  }
+  if (!out.date && !out.invalid) {
+    const x = t.match(new RegExp(`(?<!\\d)(\\d{1,2})\\.?\\s*(${MONTHS.join('|')})(?:\\s+(\\d{4}))?`));
+    if (x && setDate(+x[1], MONTHS.indexOf(x[2]) + 1, x[3] ? +x[3] : 0)) t = t.replace(x[0], ' ');
+  }
+  if (!out.date && !out.invalid) {
+    const nextWeek = /(nächste|kommende)[nr]? woche/.test(t);
+    const monday = plus(today, 7 - ((weekday(today) + 6) % 7));
+    if (/übermorgen/.test(t)) out.date = plus(today, 2);
+    else if (wdIndex >= 0) out.date = nextWeek ? plus(monday, (wdIndex + 6) % 7) : plus(today, ((wdIndex - weekday(today) + 7) % 7) || 7);
+    else if (/(?<![a-zäöüß])heute(?![a-zäöüß])/.test(t)) out.date = today;
+    else if (/(?<!guten |heute )(?<![a-zäöüß])morgen(?![a-zäöüß])/.test(t)) out.date = plus(today, 1);
+    else if (nextWeek) { out.date = monday; out.week = true; }
+  } else if (out.date && wdIndex >= 0 && weekday(out.date) !== wdIndex) out.wrongWeekday = true;
+
+  const time = (h, min) => { let hour = +h; if (hour >= 1 && hour <= 6) hour += 12; if (hour <= 23 && +min <= 59) out.time = `${pad(hour)}:${pad(+min)}`; };
+  let x = t.match(/(?<!\d)(\d{1,2})\s*:\s*(\d{2})(?!\d)/) || t.match(/(?<!\d)(\d{1,2})\.(\d{2})\s*(?:uhr|h\b)/);
+  if (x) time(x[1], x[2]);
+  else if ((x = t.match(/(?<!\d)(\d{1,2})\s*uhr(?:\s*(\d{2}))?/))) time(x[1], x[2] || 0);
+  else if ((x = t.match(/(?<![a-zäöüß])(?:um|gegen|ab) (\d{1,2})(?![\d.€%])/))) time(x[1], 0);
+  if (/nachmittag|abends/.test(t)) out.part = 'pm'; else if (/vormittag|morgens|(?<![a-zäöüß])früh(?![a-zäöüß])/.test(t)) out.part = 'am';
+  // Was bleibt außer Zeitangaben übrig? (kurze Nachrichten wie „am 3.12. um 10“ sind eindeutig)
+  out.rest = t.replace(/(\d{1,2}[:.]\d{2}|\d{1,2}\s*uhr|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|übermorgen|morgen|heute|nächste[nr]? woche|vormittags?|nachmittags?|(?<![a-zäöüß])(am|um|den|dem|gegen|ab|dann|bitte|lieber|oder|und|geht|passt|auch|ok|ja)(?![a-zäöüß])|[^a-zäöüß0-9])/g, '');
+  return out;
+}
+
+const TOPICS = [[/reifen|räder|radwechsel/i, 'Reifenwechsel'], [/inspektion|wartung|kundendienst/i, 'Inspektion'], [/öl[ -]?(wechsel|service)/i, 'Ölwechsel'], [/brems/i, 'Bremsen'],
+  [/(?<![a-zäöüß])(tüv|hu)(?![a-zäöüß])|hauptuntersuchung/i, 'HU/AU'], [/klima/i, 'Klimaanlage'], [/diagnose|warnleuchte|kontrollleuchte|fehlerspeicher/i, 'Diagnose'], [/batterie/i, 'Batterie']];
+
+// { service } = genau eine passende Leistung, { note } = Thema erkannt, aber nicht eindeutig
+export function findService(text, services) {
+  const low = String(text || '').toLowerCase();
+  const exact = services.filter(x => x.name && low.includes(String(x.name).toLowerCase())).sort((a, b) => b.name.length - a.name.length)[0];
+  if (exact) return { service: exact };
+  const topic = TOPICS.find(([re]) => re.test(low));
+  if (!topic) return {};
+  let hits = services.filter(x => topic[0].test(`${x.name}`));
+  if (hits.length > 1) hits = hits.filter(x => String(x.name).toLowerCase().includes(topic[1].toLowerCase()));
+  return hits.length === 1 ? { service: hits[0] } : { note: topic[1] };
+}

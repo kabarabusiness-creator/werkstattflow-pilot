@@ -14,7 +14,8 @@
 // Gespräche liegen 30 Tage im KV-Speicher (nur letzte 20 Nachrichten), danach automatisch gelöscht.
 
 import { receiptMessage, receiptFunction, receiptNumber } from './wa_receipts.js';
-import { runAi, parseJsonLoose, TEXT_MODEL, ALEX_MODEL } from './ai.js';
+import { runAi, parseJsonLoose, withTimeout, TEXT_MODEL, CHAT_MODEL } from './ai.js';
+import { parseWhen, findService, MONTH_NAME } from './wa_dates.js';
 
 export const WA_FUNCTIONS = new Set(['waStatus', 'waConfig', 'waActivate', 'waReminder', 'waBelege']);
 const GRAPH = env => `https://graph.facebook.com/${env.WA_GRAPH_VERSION || 'v23.0'}`;
@@ -87,7 +88,11 @@ async function sendReply(env, pn, to, text, ui) {
 }
 const sendTemplate = (env, pn, to, name, params, lang = 'de') => graph(env, `${pn}/messages`, { messaging_product: 'whatsapp', to, type: 'template',
   template: { name, language: { code: lang }, components: [{ type: 'body', parameters: params.map(t => ({ type: 'text', text: clean(t, 200) || '–' })) }] } });
-const markRead = (env, pn, id) => graph(env, `${pn}/messages`, { messaging_product: 'whatsapp', status: 'read', message_id: id }).catch(() => {});
+// Gelesen-Haken und „schreibt …“, damit der Kunde sofort sieht, dass etwas passiert
+const markRead = (env, pn, id) => {
+  const body = { messaging_product: 'whatsapp', status: 'read', message_id: id };
+  return graph(env, `${pn}/messages`, { ...body, typing_indicator: { type: 'text' } }).catch(() => graph(env, `${pn}/messages`, body)).catch(() => {});
+};
 
 async function hmacHex(secret, body) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -152,6 +157,8 @@ function messageChoice(m) {
 
 const ASSISTANT = 'Alex';
 const FLOW_TTL_MS = 3600_000;
+const AI_TIMEOUT_MS = 9000; // Meta-Hintergrundarbeit endet nach ~30 s – lieber früh auf das zweite Modell wechseln
+const HORIZON = 45; // so viele Werktage im Voraus sind per WhatsApp buchbar
 const MAX_OPEN_REQUESTS = 3;
 const GREETING_RE = /^\s*(hallo+|hi|hey|huhu|moin( moin)?|servus|grü(ß|ss) (gott|dich)|guten (morgen|tag|abend)|men(ü|ue|u)|start)([ ,]+(zusammen|alex|team))?[\s!.,👋🙂😊]*$/iu;
 const BOOK_RE = /^\s*(termin(e)?|termin (buchen|vereinbaren|machen|anfragen)|ich (möchte|will|brauche|hätte gern(e)?)( gern(e)?)? einen termin( (buchen|vereinbaren|machen))?)[\s!.?]*$/i;
@@ -262,9 +269,9 @@ async function handleMessage(d, env, pn, m, profileName, platform) {
   try { d.rateLimit(`wa:${code}:${from}`, 40, 3600_000); }
   catch { if (!conv.limited) { conv.limited = true; await save(); await handoff(d, env, code, info, from, conv, 'Sehr viele Nachrichten in kurzer Zeit'); } return; }
 
-  const ctx = await customerContext(d, code, from);
-  const services = (await d.cachedList(db, 'Service')).filter(x => x.workshop_code === code && x.is_active !== false);
-  const content = (await kvJson(env, contentKey(code))) || {};
+  const [ctx, allServices, stored] = await Promise.all([customerContext(d, code, from), d.cachedList(db, 'Service'), kvJson(env, contentKey(code))]);
+  const services = allServices.filter(x => x.workshop_code === code && x.is_active !== false);
+  const content = stored || {};
   const s = { d, env, ws, code, from, conv, info, ctx, services, content, reply, text, save };
 
   const choice = messageChoice(m);
@@ -274,6 +281,7 @@ async function handleMessage(d, env, pn, m, profileName, platform) {
   if (BOOK_RE.test(text)) return startBooking(s);
   if (PRICES_RE.test(text)) return showPrices(s);
   if (OFFERS_RE.test(text)) return showOffers(s);
+  if (await onWhen(s)) return;
   if (conv.flow && await onFlowText(s)) return;
   return answerWithAi(s);
 }
@@ -299,7 +307,9 @@ function onChoice(s, id) {
   if (cmd === 'svc') return startBooking(s, arg);
   // Schritte der Buchung – ein alter Button ohne laufende Buchung startet sie neu
   if (!flow) return startBooking(s);
-  if (cmd === 'day') { flow.date = arg; delete flow.time; return askTime(s, 0); }
+  if (cmd === 'slot') { [flow.date, flow.time] = arg.split('|'); return proceed(s); }
+  if (cmd === 'pick') { delete flow.date; delete flow.time; delete flow.wantTime; return askDay(s); }
+  if (cmd === 'day') { flow.date = arg; delete flow.time; if (flow.wantTime) { flow.time = flow.wantTime; return nextStep(s); } return askTime(s, 0); }
   if (cmd === 'more') return askTime(s, Number(arg) || 0);
   if (cmd === 'time') { flow.time = arg; return nextStep(s); }
   if (cmd === 'skip' && flow.car) { flow.car.plate = ''; flow.plateAsked = true; return nextStep(s); }
@@ -311,7 +321,7 @@ function onChoice(s, id) {
   }
   if (cmd === 'edit') return s.reply('Was möchten Sie ändern?', { buttons: [['change', 'Termin'], ['chcar', 'Fahrzeug'], ['cancel', 'Abbrechen']] });
   if (cmd === 'chcar') { delete flow.car; delete flow.newCar; delete flow.plateAsked; delete flow.brandOnly; delete flow.keepPlate; if (s.ctx.cars.length < 2) flow.newCar = true; return nextStep(s); }
-  if (cmd === 'change') { delete flow.date; delete flow.time; return askDay(s); }
+  if (cmd === 'change') { delete flow.date; delete flow.time; delete flow.wantTime; return askDay(s); }
   if (cmd === 'confirm') return finishBooking(s);
   return s.reply('Wie kann ich Ihnen weiterhelfen?', MENU);
 }
@@ -363,19 +373,111 @@ async function onFlowText(s) {
 /* ---------- Termin buchen (geführt, ohne KI) ---------- */
 function startBooking(s, serviceId, note) {
   const { conv, services, ctx, d } = s;
-  const flow = conv.flow = { name: ctx.customerName || '', ...(note ? { note } : (conv.flow && conv.flow.note ? { note: conv.flow.note } : {})), at: d.nowIso() };
+  const prev = conv.flow && conv.flow.step === 'service' ? conv.flow : {};
+  const kept = Object.fromEntries(['date', 'time', 'wantDate', 'wantTime'].filter(k => prev[k]).map(k => [k, prev[k]]));
+  const flow = conv.flow = { ...kept, name: ctx.customerName || '', ...(note ? { note } : (conv.flow && conv.flow.note ? { note: conv.flow.note } : {})), at: d.nowIso() };
   if (serviceId) {
     const x = services.find(y => String(y.id) === serviceId);
     flow.serviceId = x ? x.id : ''; flow.serviceName = x ? x.name : 'Anderes Anliegen';
     flow.minutes = (x && x.estimated_duration_minutes) || 30; flow.category = (x && x.category) || '';
-    return askDay(s);
+    return continueBooking(s);
   }
-  if (!services.length) { flow.serviceName = ''; return askDay(s); }
-  flow.step = 'service';
+  if (!services.length) { flow.serviceName = ''; return continueBooking(s); }
+  return askService(s);
+}
+const continueBooking = s => s.conv.flow.date ? (s.conv.flow.time ? nextStep(s) : askTime(s, 0)) : askDay(s);
+function askService(s) {
+  const { services } = s;
+  s.conv.flow.step = 'service';
   return s.reply('Gern! Worum geht es bei Ihrem Termin?', { button: 'Leistung wählen', rows: [
     ...services.slice(0, 9).map(x => ({ id: `svc:${x.id}`, title: cut(x.name, 24), description: [String(x.name).length > 24 ? x.name : '', price(x), duration(x)].filter(Boolean).join(' · ') })),
     { id: 'svc:other', title: 'Anderes Anliegen', description: 'Wir besprechen es vor Ort' },
   ] });
+}
+
+// Fragen, die trotz Datum keine Buchung sind, beantwortet die KI
+const NOT_BOOKING_RE = /kostet|kosten|preis|wie lange|dauert|geöffnet|öffnungszeit|(habt|haben)\b.{0,25}\b(offen|auf)\b|fertig|abhol|absag|verschieb|stornier|rechnung|zugelassen|baujahr/i;
+const BOOK_WORD_RE = /termin|buch|reservier|vorbei ?(komm|bring)|einplanen|eintragen|(?<![a-zäöüß])(frei|zeit|passt|geht)(?![a-zäöüß])/i;
+const NEXT_RE = /(nächste[rnms]?|früheste[rnms]?|frühestens|alternativ|ander(e|en|er) (termin|zeit|uhrzeit)|was (ist|wäre) (sonst )?(noch )?frei|wann (ist|wäre|habt|haben|geht|ginge|kann|könnte))/i;
+const toMin = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+const short = iso => `${WEEKDAY[dow(iso)]} ${iso.slice(8)}.${iso.slice(5, 7)}.`;
+
+// true = Nachricht war ein Terminwunsch und ist beantwortet
+async function onWhen(s) {
+  const { conv, text, services, d } = s; const flow = conv.flow;
+  if (NOT_BOOKING_RE.test(text) || /danke|tschüss|bis (dann|bald|morgen|später)/i.test(text)) return false;
+  const today = d.berlinToday(); const when = parseWhen(text, today);
+  const found = findService(text, services);
+  const hasWhen = !!(when.date || when.invalid || when.time);
+  const next = NEXT_RE.test(text) && !when.week && (flow || /termin/i.test(text)) && (/termin|frei|zeit|datum|dazu|danach|später|früher/i.test(text) || /(nächste|früheste|alternativ)/i.test(text));
+  if (!hasWhen && !next) {
+    // „Ich brauche einen Termin für Reifenwechsel“ bzw. Antwort auf die Frage nach der Leistung
+    const answers = flow && flow.step === 'service' && text.length < 60 && !text.includes('?');
+    if (found.service && (answers || (!flow && /termin/i.test(text)))) { await startBooking(s, found.service.id); return true; }
+    return false;
+  }
+  // Zeitangabe in einer längeren Nachricht ohne Buchungswunsch („seit Montag quietscht es“) ist kein Termin
+  const wishLike = text.length < 45 && !text.includes('?') && !/seit|gestern|letzte/i.test(text);
+  if (!next && !flow && !BOOK_WORD_RE.test(text) && when.rest.length > 6 && !(wishLike && (found.service || found.note))) return false;
+  if (!next && flow && ['name', 'car', 'plate', 'vehicle'].includes(flow.step) && !BOOK_WORD_RE.test(text) && when.rest.length > 6) return false;
+
+  const f = conv.flow = conv.flow || { name: s.ctx.customerName || '' };
+  f.at = d.nowIso();
+  if (found.service) Object.assign(f, { serviceId: found.service.id, serviceName: found.service.name, minutes: found.service.estimated_duration_minutes || 30, category: found.service.category || '' });
+  else if (found.note && !f.serviceName) Object.assign(f, { serviceName: found.note, category: found.note === 'Reifenwechsel' ? 'reifen' : found.note === 'Inspektion' ? 'inspektion' : '' });
+  if (when.time) f.wantTime = when.time;
+  const days = await freeSlotsAhead(d, s.code, HORIZON);
+
+  if (when.invalid) {
+    const v = when.invalid;
+    const after = addDays(`${v.year}-${String(v.month).padStart(2, '0')}-${String(v.days).padStart(2, '0')}`, 1);
+    delete f.date; delete f.time; f.wantDate = after; f.step = 'when';
+    return offer(s, days, after, f.wantTime, `Den ${v.day}.${v.month}. gibt es nicht – der ${MONTH_NAME(v.month)} hat nur ${v.days} Tage.`), true;
+  }
+  const date = when.date || f.wantDate || f.date;
+  if (next && !when.date) return offer(s, days, date || today, f.wantTime, '', true), true;
+  if (!date) { await (f.serviceName === undefined && services.length ? askService(s) : askDay(s)); return true; }
+  f.wantDate = date; delete f.date; delete f.time; f.step = 'when';
+  const hint = when.wrongWeekday ? `Kurzer Hinweis: Der ${date.slice(8)}.${date.slice(5, 7)}. ist ein ${['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'][dow(date)]}. ` : '';
+  if (date < today) return offer(s, days, today, f.wantTime, 'Dieses Datum liegt in der Vergangenheit.'), true;
+  if (when.week) return offer(s, days, date, f.wantTime, ''), true;
+  const day = days.find(x => x.date === date);
+  if (!day) {
+    if (dow(date) === 0) return offer(s, days, addDays(date, 1), f.wantTime, 'Sonntags haben wir keine Termine.'), true;
+    const last = days.length ? days[days.length - 1].date : today;
+    await s.reply(`Per WhatsApp kann ich Termine bis ${dayLabel(last)} anfragen. Für spätere Wünsche gebe ich gern dem Team Bescheid.`, { buttons: [['pick', 'Früherer Tag'], ['team', 'Team fragen'], ['cancel', 'Abbrechen']] });
+    return true;
+  }
+  if (!day.times.length) return offer(s, days, date, f.wantTime, `Am ${dayLabel(date)} ist leider alles ausgebucht.`), true;
+  if (f.wantTime) {
+    if (day.times.includes(f.wantTime) && !hint) { f.date = date; f.time = f.wantTime; await proceed(s); return true; }
+    return offer(s, days, date, f.wantTime, hint + (day.times.includes(f.wantTime) ? 'Soll ich diesen Termin nehmen?' : `Am ${dayLabel(date)} um ${f.wantTime} Uhr ist nichts frei.`)), true;
+  }
+  f.date = date;
+  if (f.serviceName === undefined && services.length) { await askService(s); return true; }
+  await askTime(s, when.part === 'pm' ? Math.max(0, day.times.findIndex(t => t >= '13:00')) : 0);
+  return true;
+}
+// Datum und Uhrzeit stehen: noch fehlende Angaben erfragen, dann bestätigen lassen
+function proceed(s) {
+  const f = s.conv.flow;
+  if (f.serviceName === undefined && s.services.length) return askService(s);
+  return nextStep(s);
+}
+// Die nächstliegenden freien Termine zum Antippen anbieten
+function offer(s, days, from, time, lead, asked) {
+  const picks = [];
+  for (const day of days.filter(x => x.date >= from)) {
+    const times = time ? [...day.times].sort((a, b) => Math.abs(toMin(a) - toMin(time)) - Math.abs(toMin(b) - toMin(time))) : day.times;
+    for (const t of times.slice(0, 2 - picks.length)) picks.push([day.date, t]);
+    if (picks.length >= 2) break;
+  }
+  if (!picks.length) { delete s.conv.flow; return s.reply(`${lead ? lead + ' ' : ''}In nächster Zeit ist online kein Termin frei.${s.info.phone ? ' Bitte rufen Sie uns an: ' + s.info.phone : ''}`); }
+  picks.sort((a, b) => (a[0] + a[1]).localeCompare(b[0] + b[1]));
+  const head = asked || !lead ? `Am nächsten ${time ? 'passen' : 'sind frei'}:` : 'Frei wären:';
+  const list = picks.map(([day, t]) => `• ${dayLabel(day)} um ${t} Uhr`).join('\n');
+  return s.reply(`${lead ? lead.trim() + '\n\n' : ''}${head}\n${list}\n\nWelcher Termin passt Ihnen? Sie können auch ein anderes Datum schreiben.`,
+    { buttons: [...picks.map(([day, t]) => [`slot:${day}|${t}`, `${short(day)} ${t}`]), ['pick', 'Anderer Tag']] });
 }
 
 async function askDay(s) {
@@ -389,7 +491,7 @@ async function askDay(s) {
 
 async function askTime(s, offset) {
   const { conv, d, code } = s;
-  const day = (await freeSlotsAhead(d, code, 21)).find(x => x.date === conv.flow.date);
+  const day = (await freeSlotsAhead(d, code, HORIZON)).find(x => x.date === conv.flow.date);
   if (!day || !day.times.length) return askDay(s);
   conv.flow.step = 'time';
   const rest = day.times.slice(offset >= day.times.length ? 0 : offset);
@@ -402,7 +504,7 @@ async function askTime(s, offset) {
 async function nextStep(s) {
   const { conv, d, code, ctx } = s; const flow = conv.flow;
   if (!flow.date) return askDay(s);
-  const day = (await freeSlotsAhead(d, code, 21)).find(x => x.date === flow.date);
+  const day = (await freeSlotsAhead(d, code, HORIZON)).find(x => x.date === flow.date);
   if (!day || !day.times.includes(flow.time)) { delete flow.time; return askTime(s, 0); }
   if (!flow.name) { flow.step = 'name'; return s.reply('Auf welchen Namen darf ich den Termin eintragen?'); }
   // Fahrzeug: bekannte Fahrzeuge zur Auswahl anbieten, sonst erfragen – nie ungefragt übernehmen
@@ -435,7 +537,7 @@ function cancelBooking(s) {
 async function finishBooking(s) {
   const { conv, d, code } = s; const flow = conv.flow;
   if (!flow || !flow.date || !flow.time || !flow.name || !flow.car || !carName(flow.car)) return flow ? nextStep(s) : startBooking(s);
-  const day = (await freeSlotsAhead(d, code, 21)).find(x => x.date === flow.date);
+  const day = (await freeSlotsAhead(d, code, HORIZON)).find(x => x.date === flow.date);
   if (!day || !day.times.includes(flow.time)) { delete flow.time; await s.reply('Diese Uhrzeit wurde gerade vergeben.'); return askTime(s, 0); }
   delete conv.flow;
   return createAppointment(s, { date: flow.date, time: flow.time, name: flow.name, car: flow.car, serviceId: flow.serviceId, serviceName: flow.serviceName, minutes: flow.minutes, category: flow.category, note: flow.note });
@@ -514,9 +616,9 @@ async function toTeam(s) {
 
 /* ---------- Freie Fragen (KI) ---------- */
 async function askAi(d, env, messages) {
-  for (const model of [TEXT_MODEL, ALEX_MODEL]) {
+  for (const model of [CHAT_MODEL, TEXT_MODEL]) {
     try {
-      const r = await runAi(env, model, { messages, max_tokens: model === TEXT_MODEL ? 500 : 2000, temperature: 0.2 });
+      const r = await withTimeout(runAi(env, model, { messages, max_tokens: 450, temperature: 0.4 }), AI_TIMEOUT_MS);
       const raw = typeof r === 'string' ? r : (r && (r.response || (r.choices && r.choices[0] && ((r.choices[0].message && r.choices[0].message.content) || r.choices[0].text)))) || '';
       const text = typeof raw === 'string' ? raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim() : raw;
       const out = parseJsonLoose(text);
@@ -560,8 +662,8 @@ async function answerWithAi(s) {
     return startBooking(s, hit ? hit.id : undefined, clean(out.anliegen, 300));
   }
   if (out.action === 'handoff') { await handoff(d, env, code, info, from, conv, clean(out.reason || out.anliegen || 'Kunde braucht das Team', 200)); return reply(answer); }
-  // Nach jeder Antwort ein nächster Schritt zum Antippen; läuft eine Buchung, bleibt sie bestehen
-  return reply(answer, conv.flow ? { buttons: [['change', 'Weiter buchen'], ['cancel', 'Abbrechen']] } : { buttons: [['book', 'Termin buchen'], ['menu', 'Menü']] });
+  // Normale Antworten ohne Knöpfe; läuft eine Buchung oder geht es um einen Termin, gibt es den nächsten Schritt zum Antippen
+  return reply(answer, conv.flow ? { buttons: [['change', 'Weiter buchen'], ['cancel', 'Abbrechen']] } : /termin/i.test(answer) ? { buttons: [['book', 'Termin buchen'], ['menu', 'Menü']] } : undefined);
 }
 
 async function handoff(d, env, code, info, from, conv, reason) {
@@ -660,7 +762,7 @@ const looksLikeCar = text => text.length >= 2 && text.length <= 60 && /[a-zäö�
 
 async function freeSlotsAhead(d, code, workdays) {
   const today = d.berlinToday(); const nowMin = d.berlinNowMinutes();
-  const days = []; for (let i = 0; days.length < workdays && i < 21; i++) { const x = addDays(today, i); if (dow(x) !== 0) days.push(x); }
+  const days = []; for (let i = 0; days.length < workdays && i < 63; i++) { const x = addDays(today, i); if (dow(x) !== 0) days.push(x); }
   const appts = await d.db.list('Appointment', { workshop_code: code }, { limit: 3000 }).catch(() => []);
   return days.map(date => {
     const taken = new Set(appts.filter(a => a.appointment_date === date && a.status !== 'storniert').map(a => String(a.time_slot || '').slice(0, 5)));
@@ -682,10 +784,12 @@ function buildPrompt(info, ctx, slots, conv, d, services, content) {
   ].join('\n');
   const system = `Du bist ${ASSISTANT}, der digitale Assistent der Kfz-Werkstatt "${info.name}" auf WhatsApp. Du berätst wie ein guter Serviceberater: freundlich, konkret, lösungsorientiert. Du hilfst nur bei Anliegen rund um diese Werkstatt und rund ums Auto: Termine, Stand des eigenen Auftrags, Leistungen, Preise, Angebote, Öffnungs-/Kontaktinfos, erste Einordnung von Auto-Problemen mit Empfehlung zur Prüfung in der Werkstatt.
 Regeln:
-- Beantworte zuerst die Frage selbst, kurz (höchstens 4 Sätze), per Sie, in der Sprache des Kunden. Höchstens ein Emoji. Stelle dich nicht erneut vor.
-- Schließe mit einem sinnvollen nächsten Schritt, meist dem Angebot eines Termins. Passt eine Leistung oder das aktuelle Angebot zum Anliegen, weise einmal darauf hin, ohne zu drängen.
+- Schreib natürlich wie ein aufmerksamer Mensch im Chat: Geh genau auf das Gesagte ein, beziehe dich auf den bisherigen Verlauf, keine Floskeln, keine Wiederholungen. Per Sie, in der Sprache des Kunden, meist 1–4 Sätze, höchstens ein Emoji. Stelle dich nicht erneut vor.
+- Beantworte zuerst die Frage selbst. Allgemeine Fragen rund ums Auto darfst du mit deinem Fachwissen erklären. Kurzen Smalltalk erwiderst du freundlich. Stelle eine Rückfrage, wenn etwas unklar ist.
+- Biete einen Termin nur an, wenn es zum Gespräch passt, nicht nach jeder Antwort. Das aktuelle Angebot höchstens einmal erwähnen.
+- Behaupte nie, die Werkstatt sei geschlossen oder ausgebucht, wenn das nicht in den FAKTEN steht. Prüfe, ob es ein genanntes Datum überhaupt gibt.
 - Erfinde nichts: keine Preise, Rabatte, Zeiten, Diagnosen oder Zusagen, die nicht in den FAKTEN stehen. Preise immer unverbindlich ("ab"). Keine Ferndiagnose – biete eine Prüfung vor Ort an. Bei Sicherheitsrisiken (Bremsen, Lenkung, rote Warnleuchte, Überhitzung) rate, nicht weiterzufahren.
-- Themen ohne Bezug zur Werkstatt höflich ablehnen.
+- Aufgaben ohne jeden Bezug zu Auto oder Werkstatt (z. B. Hausaufgaben, Politik) freundlich ablehnen.
 - action "book_flow", wenn der Kunde einen Termin möchte, aber Datum oder Uhrzeit noch fehlen. Er bekommt dann eine Auswahl zum Antippen; "reply" ist nur ein kurzer Einleitungssatz. "service" = exakter Name einer Leistung, falls erkennbar.
 - action "book" NUR, wenn der Kunde ein Datum UND eine Uhrzeit aus den freien Terminen ausdrücklich genannt oder bestätigt hat.
 - action "handoff", wenn: Beschwerde, Unfall/Versicherung, Rechnung/Zahlung, Kunde will einen Menschen, Freigabe von Zusatzkosten, oder die FAKTEN reichen für eine wichtige Antwort nicht. Sage dann, dass das Team sich meldet. Eine Begrüßung oder allgemeine Frage ist KEIN handoff.

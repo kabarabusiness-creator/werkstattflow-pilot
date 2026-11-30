@@ -11,6 +11,8 @@ import KB_BUNDLED from '../../docs/alex_kb.json' with { type: 'json' };
 import { findCodes, describeCode } from './dtc.js';
 
 export const TEXT_MODEL = '@cf/mistralai/mistral-small-3.1-24b-instruct';
+// WhatsApp-Chat: schnelles großes Modell, Antwort in wenigen Sekunden
+export const CHAT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 // Nur für Vergleichstests in der Demo-Werkstatt (AL-DEMO) per model_test wählbar
 const ALEX_TEST_MODELS = ['@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/openai/gpt-oss-120b', '@cf/openai/gpt-oss-20b', '@cf/google/gemma-4-26b-a4b-it',
   '@cf/qwen/qwen3-30b-a3b-fp8', '@cf/zai-org/glm-4.7-flash', '@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/nvidia/nemotron-3-120b-a12b', '@cf/moonshotai/kimi-k2.5'];
@@ -320,7 +322,7 @@ function todayFacts(data, today) {
   ].join('\n\n');
 }
 
-function withTimeout(promise, ms) {
+export function withTimeout(promise, ms) {
   let t; const timer = new Promise((_, rej) => { t = setTimeout(() => rej(new AiError(504, 'ai_error', 'Die KI hat zu lange gebraucht.')), ms); });
   return Promise.race([promise, timer]).finally(() => clearTimeout(t));
 }

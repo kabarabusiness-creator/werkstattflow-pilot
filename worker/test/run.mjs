@@ -1874,6 +1874,32 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
   // KI-Antwort ohne JSON wird als Text genutzt, statt weiterzuleiten
   const keep = E.AI; env.AI = E.AI = { async run() { return { response: 'Ja, wir prüfen auch Ihre Batterie.' }; } };
   const mb = mails.length; await hook(msg('Prüft ihr Batterien?', NEU)); assert.match(texts().at(-1), /Batterie/); assert.equal(mails.length, mb); env.AI = E.AI = keep;
+  // Frei getippte Terminwünsche: sofort und ohne KI
+  { const Q = '491708880077', pq = prompts.length, real = Date.now;
+    const btn = () => last().interactive.action.buttons.map(b => b.reply);
+    const day = n => { let x = new Date(Date.now() + n * 864e5); while (x.getUTCDay() !== 3) x = new Date(x.getTime() + 864e5); return x.toISOString().slice(0, 10); };
+    const wed = day(7), de = i => `${i.slice(8)}.${i.slice(5, 7)}.${i.slice(2, 4)}`;
+    const nextYear = new Date().getUTCFullYear() + 1;
+    await hook(msg(`Buch mal ein Termin am Dienstag den 31.11.${nextYear} um 15 Uhr für Inspektion`, Q));
+    assert.match(texts().at(-1), /gibt es nicht – der November hat nur 30 Tage/); assert.ok(!/geschlossen/.test(texts().at(-1)));
+    await tap('cancel', Q);
+    await hook(msg('Ich will einen Termin zur Inspektion, 31.11. um 15 Uhr', Q)); assert.match(texts().at(-1), /gibt es nicht/);
+    await hook(msg(`${de(wed)}*`, Q)); assert.match(texts().at(-1), /Namen/, 'Leistung und Uhrzeit 15:00 bleiben erhalten');
+    await hook(msg('Tim Test', Q)); await hook(msg('VW Polo, AB-TT 1', Q)); assert.match(texts().at(-1), /15:00 Uhr/); assert.match(texts().at(-1), /Inspektion/);
+    await tap('cancel', Q);
+    await hook(msg(`Mittwoch ${de(wed)} 14:35 Inspektion`, Q));
+    assert.match(texts().at(-1), /um 14:35 Uhr ist nichts frei/); assert.match(texts().at(-1), /14:30 Uhr/); assert.match(btn()[0].id, new RegExp(`^slot:${wed}\\|14:30$`));
+    for (const b of btn()) assert.ok(b.title.length <= 20, b.title);
+    await hook(msg('Wann ist der nächste zu dem Datum?', Q)); assert.match(texts().at(-1), /Am nächsten passen/); assert.match(texts().at(-1), /14:30 Uhr/);
+    await tap(btn()[0].id, Q); assert.match(texts().at(-1), /Namen/);
+    await tap('cancel', Q);
+    await hook(msg('Ich brauche einen Termin für eine Inspektion', Q)); assert.equal(last().interactive.type, 'list'); assert.match(texts().at(-1), /an welchem Tag/);
+    await tap('cancel', Q);
+    assert.equal(prompts.length, pq, 'Terminwünsche brauchen keine KI');
+    // Fragen mit Zeitangabe bleiben Sache der KI
+    await hook(msg('Mein Auto macht seit Montag komische Geräusche beim Bremsen, was kann das sein?', Q));
+    await hook(msg('Danke, bis morgen', Q));
+    assert.equal(prompts.length, pq + 2); }
   // STOP → abgemeldet, Einwilligung entfernt
   await hook(msg('STOP'));
   assert.match(texts().at(-1), /keine Erinnerungen mehr/); assert.equal(db.Customer.find(x => x.id === 'cwa1').marketing_consent, false);
