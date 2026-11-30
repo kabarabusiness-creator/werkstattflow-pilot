@@ -173,6 +173,33 @@ const MENU = {
   ],
 };
 
+/* Gesprächsstand. KV liefert bis zu ~60 s alte Werte – bei schnell angetippten Menüs ging so die Auswahl verloren.
+ * Deshalb liegt jedes Gespräch in einem eigenen Durable Object (immer aktuell, löscht sich nach CONV_TTL selbst). */
+export class WaChat {
+  constructor(state) { this.state = state; }
+  async fetch(request) {
+    if (request.method !== 'PUT') return Response.json((await this.state.storage.get('conv')) || null);
+    await this.state.storage.put('conv', await request.json());
+    await this.state.storage.setAlarm(Date.now() + CONV_TTL * 1000);
+    return Response.json(true);
+  }
+  async alarm() { await this.state.storage.deleteAll(); }
+}
+// Gespräche in der EU speichern, wo die Plattform das anbietet
+function chatStub(env, code, from) {
+  let ns = env.WA_CHAT;
+  try { if (ns.jurisdiction) ns = ns.jurisdiction('eu'); } catch { /* lokal nicht verfügbar */ }
+  return ns.get(ns.idFromName(convKey(code, from)));
+}
+async function loadConv(env, code, from) {
+  if (!env.WA_CHAT) return kvJson(env, convKey(code, from));
+  return (await chatStub(env, code, from).fetch('https://chat/')).json();
+}
+async function saveConv(env, code, from, conv) {
+  if (!env.WA_CHAT) return kvPut(env, convKey(code, from), conv, CONV_TTL);
+  await chatStub(env, code, from).fetch('https://chat/', { method: 'PUT', body: JSON.stringify(conv) });
+}
+
 async function handleMessage(d, env, pn, m, profileName) {
   const { db } = d;
   if (!m || !m.id || !/^\d{8,15}$/.test(String(m.from || ''))) return;
@@ -188,9 +215,9 @@ async function handleMessage(d, env, pn, m, profileName) {
   if (st.maintenance || !on(ws)) return;
   const from = String(m.from);
   markRead(env, pn, m.id);
-  const conv = (await kvJson(env, convKey(code, from))) || { msgs: [] };
+  const conv = (await loadConv(env, code, from)) || { msgs: [] };
   if (conv.flow && Date.now() - new Date(conv.flow.at).getTime() > FLOW_TTL_MS) delete conv.flow;
-  const save = () => { conv.msgs = conv.msgs.slice(-MAX_HISTORY); return kvPut(env, convKey(code, from), conv, CONV_TTL); };
+  const save = () => { conv.msgs = conv.msgs.slice(-MAX_HISTORY); return saveConv(env, code, from, conv); };
   const info = await d.workshopInfo(db, code);
   // ui: { rows, button } = Auswahlliste, { buttons: [[id, Titel]] } = bis zu 3 Antwort-Buttons
   const reply = async (text, ui) => {
@@ -256,7 +283,15 @@ function onChoice(s, id) {
   if (cmd === 'day') { flow.date = arg; delete flow.time; return askTime(s, 0); }
   if (cmd === 'more') return askTime(s, Number(arg) || 0);
   if (cmd === 'time') { flow.time = arg; return nextStep(s); }
-  if (cmd === 'skip') { flow.plate = ''; return nextStep(s); }
+  if (cmd === 'skip' && flow.car) { flow.car.plate = ''; flow.plateAsked = true; return nextStep(s); }
+  if (cmd === 'veh') {
+    const car = s.ctx.cars.find((v, i) => String(i) === arg);
+    if (car) flow.car = { ...car }; else { delete flow.car; flow.newCar = true; }
+    delete flow.keepPlate; delete flow.brandOnly;
+    delete flow.plateAsked; return nextStep(s);
+  }
+  if (cmd === 'edit') return s.reply('Was möchten Sie ändern?', { buttons: [['change', 'Termin'], ['chcar', 'Fahrzeug'], ['cancel', 'Abbrechen']] });
+  if (cmd === 'chcar') { delete flow.car; delete flow.newCar; delete flow.plateAsked; delete flow.brandOnly; delete flow.keepPlate; return nextStep(s); }
   if (cmd === 'change') { delete flow.date; delete flow.time; return askDay(s); }
   if (cmd === 'confirm') return finishBooking(s);
   return s.reply('Wie kann ich Ihnen weiterhelfen?', MENU);
@@ -280,10 +315,24 @@ async function onFlowText(s) {
     if (text.length < 2 || text.length > 60 || /\d{3,}/.test(text)) return false;
     flow.name = clean(text, 80); await nextStep(s); return true;
   }
-  if (flow.step === 'plate') {
-    if (/^(weiter|nein|keins?|überspringen|-)[\s.!]*$/i.test(text)) { flow.plate = ''; await nextStep(s); return true; }
+  if (flow.step === 'vehicle' || flow.step === 'car') {
+    if (!looksLikeCar(text)) return false;
+    const norm = v => String(v).toUpperCase().replace(/[^A-Z0-9ÄÖÜ]/g, '');
+    const known = flow.step === 'vehicle' && s.ctx.cars.find(v => [v.plate, carName(v)].some(x => x && norm(x) === norm(text)));
+    if (known) flow.car = { ...known };
+    else {
+      const car = parseCar(flow.brandOnly ? `${flow.brandOnly} ${text}` : text);
+      if (!car.brand && !car.plate) return false;
+      // Nur ein Wort → einmal nach dem Modell fragen
+      if (car.brand && !car.model && !flow.brandOnly) { flow.brandOnly = text; flow.step = 'car'; flow.newCar = true; await s.reply(`Und welches Modell ist Ihr ${car.brand}?`); return true; }
+      flow.car = car; flow.plateAsked = !!car.plate; delete flow.brandOnly;
+    }
+    await nextStep(s); return true;
+  }
+  if (flow.step === 'plate' && flow.car) {
+    if (/^(weiter|nein|keins?|überspringen|-)[\s.!]*$/i.test(text)) { flow.car.plate = ''; flow.plateAsked = true; await nextStep(s); return true; }
     if (text.length > 14 || !/\d/.test(text)) return false;
-    flow.plate = text.toUpperCase(); await nextStep(s); return true;
+    flow.car.plate = text.toUpperCase(); flow.plateAsked = true; await nextStep(s); return true;
   }
   if (flow.step === 'confirm') {
     if (/^\s*(ja|jap|passt|ok|okay|gerne?|bitte buchen|buchen)[\s.!👍]*$/iu.test(text)) { await finishBooking(s); return true; }
@@ -295,7 +344,7 @@ async function onFlowText(s) {
 /* ---------- Termin buchen (geführt, ohne KI) ---------- */
 function startBooking(s, serviceId, note) {
   const { conv, services, ctx, d } = s;
-  const flow = conv.flow = { name: ctx.customerName || '', ...(ctx.plate ? { plate: ctx.plate } : {}), ...(note ? { note } : (conv.flow && conv.flow.note ? { note: conv.flow.note } : {})), at: d.nowIso() };
+  const flow = conv.flow = { name: ctx.customerName || '', ...(note ? { note } : (conv.flow && conv.flow.note ? { note: conv.flow.note } : {})), at: d.nowIso() };
   if (serviceId) {
     const x = services.find(y => String(y.id) === serviceId);
     flow.serviceId = x ? x.id : ''; flow.serviceName = x ? x.name : 'Anderes Anliegen';
@@ -332,15 +381,30 @@ async function askTime(s, offset) {
 }
 
 async function nextStep(s) {
-  const { conv, d, code } = s; const flow = conv.flow;
+  const { conv, d, code, ctx } = s; const flow = conv.flow;
   if (!flow.date) return askDay(s);
   const day = (await freeSlotsAhead(d, code, 21)).find(x => x.date === flow.date);
   if (!day || !day.times.includes(flow.time)) { delete flow.time; return askTime(s, 0); }
   if (!flow.name) { flow.step = 'name'; return s.reply('Auf welchen Namen darf ich den Termin eintragen?'); }
-  if (flow.plate === undefined) { flow.step = 'plate'; return s.reply('Wie lautet Ihr Kennzeichen?', { buttons: [['skip', 'Überspringen']] }); }
+  // Fahrzeug: bekannte Fahrzeuge zur Auswahl anbieten, sonst erfragen – nie ungefragt übernehmen
+  if (!flow.car && !flow.newCar && ctx.cars.length) {
+    flow.step = 'vehicle';
+    return s.reply('Um welches Fahrzeug geht es?', { button: 'Fahrzeug wählen', rows: [
+      ...ctx.cars.slice(0, 9).map((v, i) => ({ id: `veh:${i}`, title: cut(carName(v) || v.plate, 24), description: v.plate || 'ohne Kennzeichen' })),
+      { id: 'veh:new', title: 'Anderes Fahrzeug', description: 'Neu angeben' },
+    ] });
+  }
+  if (!flow.car) { flow.step = 'car'; return s.reply('Um welches Fahrzeug geht es? Bitte nennen Sie Marke und Modell, zum Beispiel „VW Golf 7“.'); }
+  if (!carName(flow.car)) {
+    // Kennzeichen bekannt, Marke/Modell fehlen
+    const plate = flow.car.plate; flow.car = null; flow.newCar = true; flow.keepPlate = plate; flow.step = 'car';
+    return s.reply(`Welche Marke und welches Modell hat das Fahrzeug${plate ? ' ' + plate : ''}?`);
+  }
+  if (!flow.car.plate && flow.keepPlate) flow.car.plate = flow.keepPlate;
+  if (!flow.car.plate && !flow.plateAsked) { flow.step = 'plate'; return s.reply('Wie lautet das Kennzeichen?', { buttons: [['skip', 'Kein Kennzeichen']] }); }
   flow.step = 'confirm';
-  return s.reply(`Bitte kurz prüfen:\n\n${flow.serviceName ? '🔧 ' + flow.serviceName + '\n' : ''}📅 ${dayLabel(flow.date)}, ${flow.time} Uhr\n👤 ${flow.name}${flow.plate ? '\n🚗 ' + flow.plate : ''}\n\nSoll ich den Termin anfragen?`,
-    { buttons: [['confirm', 'Ja, anfragen'], ['change', 'Anderer Termin'], ['cancel', 'Abbrechen']] });
+  return s.reply(`Bitte kurz prüfen:\n\n${flow.serviceName ? '🔧 ' + flow.serviceName + '\n' : flow.note ? '🔧 ' + flow.note + '\n' : ''}📅 ${dayLabel(flow.date)}, ${flow.time} Uhr\n👤 ${flow.name}\n🚗 ${carLabel(flow.car)}\n\nSoll ich den Termin anfragen?`,
+    { buttons: [['confirm', 'Ja, anfragen'], ['edit', 'Ändern'], ['cancel', 'Abbrechen']] });
 }
 
 function cancelBooking(s) {
@@ -350,11 +414,11 @@ function cancelBooking(s) {
 
 async function finishBooking(s) {
   const { conv, d, code } = s; const flow = conv.flow;
-  if (!flow || !flow.date || !flow.time || !flow.name) return flow ? nextStep(s) : startBooking(s);
+  if (!flow || !flow.date || !flow.time || !flow.name || !flow.car || !carName(flow.car)) return flow ? nextStep(s) : startBooking(s);
   const day = (await freeSlotsAhead(d, code, 21)).find(x => x.date === flow.date);
   if (!day || !day.times.includes(flow.time)) { delete flow.time; await s.reply('Diese Uhrzeit wurde gerade vergeben.'); return askTime(s, 0); }
   delete conv.flow;
-  return createAppointment(s, { date: flow.date, time: flow.time, name: flow.name, plate: flow.plate, serviceId: flow.serviceId, serviceName: flow.serviceName, minutes: flow.minutes, category: flow.category, note: flow.note });
+  return createAppointment(s, { date: flow.date, time: flow.time, name: flow.name, car: flow.car, serviceId: flow.serviceId, serviceName: flow.serviceName, minutes: flow.minutes, category: flow.category, note: flow.note });
 }
 
 async function createAppointment(s, a) {
@@ -368,16 +432,16 @@ async function createAppointment(s, a) {
   const type = a.category === 'reifen' ? 'reifenwechsel' : a.category === 'inspektion' ? 'inspektion' : 'sonstiges';
   const appt = await db.create('Appointment', {
     workshop_code: code, owner_user_id: ws.owner_user_id || undefined, customer_id: ctx.customerId || undefined,
-    customer_name: a.name, phone: '+' + from, email: ctx.email || '', license_plate: a.plate || ctx.plate || '', vehicle_brand: ctx.brand || '', vehicle_model: ctx.model || '',
+    customer_name: a.name, phone: '+' + from, email: ctx.email || '', vehicle_id: a.car.vehicleId || undefined, license_plate: a.car.plate || '', vehicle_brand: a.car.brand || '', vehicle_model: a.car.model || '',
     appointment_type: type, service_id: a.serviceId || undefined, service_name: a.serviceName || undefined,
     appointment_date: a.date, time_slot: a.time, status: 'offen', estimated_duration: a.minutes || 30,
-    notification_channel: 'whatsapp', notification_sent: true, notes: `Über WhatsApp angefragt${a.note ? ': ' + clean(a.note, 300) : ''}`,
+    notification_channel: 'whatsapp', notification_sent: true, notes: `Über WhatsApp angefragt${a.note ? ': ' + clean(a.note, 300) : ''}${ctx.customerId ? '' : ' (Nummer nicht in der Kundenkartei)'}`,
   });
   d.invalidate('Appointment');
   if (info.email) await d.sendMail(env, db, { to: info.email, code, statusText: 'WhatsApp-Terminanfrage',
     subject: `Neue WhatsApp-Terminanfrage: ${a.name} · ${d.fmtDate(a.date)} ${a.time}`,
     html: d.mailHtml({ title: 'Neue Terminanfrage per WhatsApp', intro: `${esc(a.name)} hat per WhatsApp einen Termin angefragt. Bitte im Dashboard bestätigen.`,
-      rows: [['Datum', dayLabel(a.date)], ['Uhrzeit', a.time + ' Uhr'], ['Anliegen', a.serviceName || clean(a.note, 200) || '–'], ['Kennzeichen', a.plate || '–'], ['WhatsApp', '+' + from]],
+      rows: [['Datum', dayLabel(a.date)], ['Uhrzeit', a.time + ' Uhr'], ['Anliegen', a.serviceName || clean(a.note, 200) || '–'], ['Fahrzeug', esc(carLabel(a.car))], ['WhatsApp', '+' + from]],
       button: { label: 'Termine öffnen', href: `${d.DASHBOARD_URL}/appointments` }, footer: 'Diese Nachricht kommt automatisch aus AutoLeitwerk.' }) }).catch(() => {});
   return s.reply(`Danke, ${a.name}! ✅ Ihre Terminanfrage für ${dayLabel(a.date)}, ${a.time} Uhr ist eingetragen. ${info.name} bestätigt sie kurzfristig. (Ref. ${String(appt.id || '').slice(-6).toUpperCase()})`, { buttons: [['menu', 'Zum Menü']] });
 }
@@ -462,13 +526,12 @@ async function answerWithAi(s) {
       const alt = slots.filter(x => x.times.length).slice(0, 3).map(x => `${dayLabel(x.date)}: ${x.times.slice(0, 3).join(', ')}`).join('\n');
       return reply(`Dieser Termin ist leider nicht frei. Frei wären zum Beispiel:\n${alt || '– gerade keine Online-Termine, bitte rufen Sie uns an.'}`, { buttons: [['book', 'Termin wählen']] });
     }
-    const name = clean(out.name, 80) || ctx.customerName || '';
-    if (name.length < 2) {
-      conv.flow = { date, time, serviceName: '', note: clean(out.anliegen, 300), step: 'name', name: '', ...(ctx.plate ? { plate: ctx.plate } : {}), at: d.nowIso() };
-      return reply('Gern! Auf welchen Namen darf ich den Termin eintragen?');
-    }
-    delete conv.flow;
-    return createAppointment(s, { date, time, name, note: clean(out.anliegen, 300) });
+    // Auch hier: erst Name und Fahrzeug klären und bestätigen lassen
+    const wanted = String(out.service || out.anliegen || '').toLowerCase();
+    const hit = wanted && services.find(x => String(x.name).toLowerCase() === wanted);
+    conv.flow = { date, time, name: ctx.customerName || clean(out.name, 80), note: clean(out.anliegen, 300), at: d.nowIso(),
+      ...(hit ? { serviceId: hit.id, serviceName: hit.name, minutes: hit.estimated_duration_minutes || 30, category: hit.category || '' } : { serviceName: '' }) };
+    return nextStep(s);
   }
   if (out.action === 'book_flow') {
     const wanted = String(out.service || '').toLowerCase();
@@ -485,7 +548,7 @@ async function handoff(d, env, code, info, from, conv, reason) {
   const now = Date.now();
   if (conv.handoff_at && now - new Date(conv.handoff_at).getTime() < HANDOFF_PAUSE_MS) return;
   conv.handoff_at = new Date(now).toISOString();
-  await kvPut(env, convKey(code, from), conv, CONV_TTL);
+  await saveConv(env, code, from, conv);
   if (!info.email) return;
   const last = conv.msgs.slice(-10).map(x => [x.r === 'u' ? (conv.name || 'Kunde') : 'Assistent', x.t]);
   await d.sendMail(env, d.db, { to: info.email, code, statusText: 'WhatsApp-Übergabe',
@@ -505,22 +568,50 @@ async function optOut(d, code, from) {
 // Was der Assistent über diesen Absender wissen darf: nur Aufträge/Kunden mit genau dieser (von WhatsApp bestätigten) Nummer
 async function customerContext(d, code, from) {
   const { db } = d;
-  const [customers, orders] = await Promise.all([
-    db.list('Customer', { workshop_code: code }, { limit: 5000 }).catch(() => []),
-    db.list('Order', { workshop_code: code }, { limit: 3000 }).catch(() => []),
-  ]);
-  const c = customers.find(x => waId(x.mobile) === from || waId(x.phone) === from) || null;
-  const mine = orders.filter(o => waId(o.phone) === from || (c && o.customer_id === c.id))
-    .sort((a, b) => String(b.created_date || '').localeCompare(String(a.created_date || '')));
+  const load = (entity, limit) => db.list(entity, { workshop_code: code }, { limit }).catch(() => []);
+  const [customers, orders, vehicles, appts] = await Promise.all([load('Customer', 5000), load('Order', 3000), load('Vehicle', 5000), load('Appointment', 3000)]);
+  const matches = customers.filter(x => waId(x.mobile) === from || waId(x.phone) === from);
+  const c = matches[0] || null; const ids = new Set(matches.map(x => x.id));
+  const newest = (a, b) => String(b.created_date || '').localeCompare(String(a.created_date || ''));
+  const mine = orders.filter(o => waId(o.phone) === from || (o.customer_id && ids.has(o.customer_id))).sort(newest);
+  const booked = appts.filter(a => a.status !== 'storniert' && (waId(a.phone) === from || (a.customer_id && ids.has(a.customer_id)))).sort(newest);
   const open = mine.filter(o => o.status !== 'abgeschlossen').slice(0, 3);
-  const last = mine[0] || null;
+  // Bekannte Fahrzeuge ohne Doppelungen: Stammdaten zuerst, dann Aufträge und frühere Termine
+  const cars = [];
+  const add = (x, vehicleId) => {
+    const car = { plate: String(x.license_plate || '').trim(), brand: String(x.vehicle_brand || '').trim(), model: String(x.vehicle_model || '').trim(), ...(vehicleId ? { vehicleId } : {}) };
+    if (/^(—|-|ohne kennzeichen)?$/i.test(car.plate)) car.plate = '';
+    if (!car.plate && !car.brand && !car.model) return;
+    const key = v => v.toUpperCase().replace(/[^A-Z0-9ÄÖÜ]/g, '');
+    const same = cars.find(y => car.plate && y.plate ? key(y.plate) === key(car.plate) : key(y.brand + y.model) === key(car.brand + car.model));
+    if (!same) cars.push(car); else for (const k of ['plate', 'brand', 'model']) same[k] = same[k] || car[k];
+  };
+  vehicles.filter(v => v.is_active !== false && v.customer_id && ids.has(v.customer_id)).forEach(v => add(v, v.id));
+  mine.forEach(o => add(o)); booked.forEach(a => add(a));
+  const last = mine[0] || booked[0] || null;
   return {
     customerId: c ? c.id : null, customerName: (c && (c.name || [c.first_name, c.last_name].filter(Boolean).join(' '))) || (last && last.customer_name) || '',
-    email: (c && c.email) || (last && last.email) || '', plate: last ? last.license_plate : '', brand: last ? last.vehicle_brand : '', model: last ? last.vehicle_model : '',
+    email: (c && c.email) || (last && last.email) || '', cars: cars.slice(0, 8),
     orders: open.map(o => ({ plate: o.license_plate || '', car: [o.vehicle_brand, o.vehicle_model].filter(Boolean).join(' '), status: STATUS_DE[o.status] || o.status || '',
       ready: o.estimated_completion_text || (o.planned_completion ? String(o.planned_completion).slice(0, 10) : '') })),
   };
 }
+
+const carName = v => [v.brand, v.model].filter(Boolean).join(' ');
+const carLabel = v => [carName(v), v.plate].filter(Boolean).join(' · ');
+const TWO_WORD_BRANDS = /^(alfa romeo|aston martin|land rover|range rover|mercedes benz|rolls royce)\b/i;
+// Freitext wie „VW Golf 7, AB-MK 123“ in Marke, Modell, Kennzeichen zerlegen
+function parseCar(text) {
+  let t = String(text).trim(); let plate = '';
+  // Kennzeichen mit Bindestrich, ohne Bindestrich nur hinter einem Komma (sonst würde „BMW M 135“ als Kennzeichen gelten)
+  const m = t.match(/(?:^|[\s,;])([A-ZÄÖÜ]{1,3}-[A-Z]{1,2}[- ]?\d{1,4}[EH]?)(?=$|[\s,;.])/i) || t.match(/[,;]\s*([A-ZÄÖÜ]{1,3} [A-Z]{1,2} ?\d{1,4}[EH]?)(?=$|[\s,;.])/i);
+  if (m) { plate = m[1].toUpperCase(); t = t.replace(m[1], ' '); }
+  t = t.replace(/^(es ist |ich (habe|fahre) )?(ein(en)? |mein(en)? )?/i, '').replace(/[,;]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const two = t.match(TWO_WORD_BRANDS);
+  const brand = two ? two[0] : t.split(' ')[0] || '';
+  return { brand: clean(brand, 40), model: clean(t.slice(brand.length), 60), plate };
+}
+const looksLikeCar = text => text.length >= 2 && text.length <= 60 && /[a-zäöü]/i.test(text) && !/^(ja|nein|ok(ay)?|danke|passt|weiter|egal|keine ahnung)[\s.!]*$/i.test(text);
 
 async function freeSlotsAhead(d, code, workdays) {
   const today = d.berlinToday(); const nowMin = d.berlinNowMinutes();
@@ -539,6 +630,7 @@ function buildPrompt(info, ctx, slots, conv, d, services, content) {
     ...(content.offer ? [`Aktuelles Angebot: ${content.offer}`] : []),
     `Heute: ${dayLabel(d.berlinToday())}`,
     ...(ctx.customerName ? [`Kunde: ${ctx.customerName}`] : ['Kunde: unbekannt (Name erfragen, bevor ein Termin eingetragen wird)']),
+    ctx.cars.length ? `Bekannte Fahrzeuge dieses Kunden: ${ctx.cars.map(carLabel).join('; ')}` : 'Fahrzeug des Kunden: unbekannt',
     ctx.orders.length ? `Offene Aufträge dieses Kunden:\n${ctx.orders.map(o => `- ${o.plate} ${o.car}: ${o.status}${o.ready ? ', voraussichtlich fertig ' + o.ready : ''}`).join('\n')}` : 'Offene Aufträge dieses Kunden: keine',
     `Freie Termine (nur diese anbieten):\n${slots.map(s => `- ${s.date} (${dayLabel(s.date)}): ${s.times.join(', ') || 'ausgebucht'}`).join('\n')}`,
     ...(services.length ? [`Leistungen: ${services.slice(0, 25).map(x => `${x.name}${price(x) ? ' ' + price(x) : ''}${duration(x) ? ' (' + duration(x) + ')' : ''}`).join('; ')}`] : []),
@@ -713,10 +805,10 @@ export async function waFunction(name, body, user, code, d) {
         await sendTemplate(env, cfg.phone_number_id, phone, cfg.templates[kind], [x.name || 'Kundin, Kunde', car, d.fmtDate(x.due), info.name], cfg.lang || 'de');
         await d.db.update('ReminderLog', log.id, { status: 'gesendet', sent_at: d.nowIso() }).catch(() => {});
         // Antwortet der Kunde, weiß der Assistent, worum es geht
-        const conv = (await kvJson(env, convKey(code, phone))) || { msgs: [] };
+        const conv = (await loadConv(env, code, phone)) || { msgs: [] };
         conv.msgs.push({ r: 'a', t: `(Erinnerung gesendet: ${kind === 'hu' ? 'HU/AU' : 'Service'} für ${car} fällig am ${d.fmtDate(x.due)}. Angebot: Termin vereinbaren.)`, at: d.nowIso() });
         if (!conv.name && x.name) conv.name = x.name;
-        conv.msgs = conv.msgs.slice(-MAX_HISTORY); await kvPut(env, convKey(code, phone), conv, CONV_TTL);
+        conv.msgs = conv.msgs.slice(-MAX_HISTORY); await saveConv(env, code, phone, conv);
         sent++;
       } catch (e) {
         await d.db.update('ReminderLog', log.id, { status: 'fehlgeschlagen', error: String(e.message || e).slice(0, 200) }).catch(() => {});

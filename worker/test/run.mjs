@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import worker from '../src/index.js';
+import { WaChat } from '../src/whatsapp.js';
 import { finCheckDigit, normalizeRegistration, parseRegistrationLines } from '../src/ai.js';
 import { planTasks } from '../src/tasks.js';
 import { bookingKey } from '../src/booking.js';
@@ -1756,6 +1757,7 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
     if (/passt/.test(last)) { const m = sys.match(/- (\d{4}-\d{2}-\d{2}) \([^)]*\): (\d{2}:\d{2})/); return { response: JSON.stringify({ reply: 'Eingetragen!', action: 'book', date: m[1], time: m[2], anliegen: 'Ölwechsel', name: 'Kunde A' }) }; }
     return { response: '{"reply":"Gern, wie kann ich helfen?","action":"none"}' };
   } };
+  const tap = (id, from) => { const p = msg('x', from); p.entry[0].changes[0].value.messages[0] = { id: 'wamid.tap' + (++mid), from: from || '491715550001', type: 'interactive', interactive: { list_reply: { id, title: id } } }; return hook(p); };
   await hook(msg('Was ist der Stand bei meinem Auto?'));
   assert.match(texts().at(-1), /in Reparatur/); assert.match(texts().at(-1), /^Hallo! Ich bin Alex, der digitale Assistent \(KI\)/, 'KI wird offengelegt');
   await hook(msg('Danke')); assert.ok(!/digitale Assistent/.test(texts().at(-1)), 'nur beim ersten Mal');
@@ -1772,9 +1774,12 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
   // Termin bestätigt → Anfrage im Dashboard + Mail an Werkstatt
   const m0 = mails.length;
   await hook(msg('Ja, das passt'));
+  assert.equal(db.Appointment.length, a0, 'erst Fahrzeug klären'); assert.match(texts().at(-1), /welches Fahrzeug/);
+  await tap('veh:0'); assert.match(texts().at(-1), /VW Golf · AB-WA-1/); await tap('confirm');
   const ap = db.Appointment.at(-1);
   assert.equal(db.Appointment.length, a0 + 1); assert.equal(ap.workshop_code, 'AL-T1'); assert.equal(ap.phone, '+491715550001'); assert.equal(ap.status, 'offen'); assert.equal(ap.notification_channel, 'whatsapp'); assert.equal(ap.customer_id, 'cwa1');
   assert.match(texts().at(-1), /Terminanfrage für .* ist eingetragen/); assert.equal(mails.length, m0 + 1); assert.equal(mails.at(-1).to[0], 'a@b.de');
+  assert.equal(ap.license_plate, 'AB-WA-1'); assert.equal(ap.vehicle_brand, 'VW');
   // Übergabe an das Team → Mail mit Verlauf (höchstens einmal in 2 Stunden)
   await hook(msg('Ich will einen Mensch sprechen')); assert.equal(mails.length, m0 + 2); assert.match(mails.at(-1).subject, /braucht Ihr Team/);
   await hook(msg('Mensch bitte!')); assert.equal(mails.length, m0 + 2, 'keine Mail-Flut');
@@ -1797,7 +1802,6 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
   assert.equal((await fn('waReminder', { kind: 'hu', days: 30 }, 'USER-AL-T1-xxxxxxxxxxxxxxxx')).data.items.find(i => i.license_plate === 'AB-WA-1').status, 'bereits_erinnert');
   // Begrüßung: Werkstattname, Alex, Menü – ohne KI
   const last = () => WA_SENT.filter(x => x.body.type === 'text' || x.body.type === 'interactive').at(-1).body;
-  const tap = (id, from) => { const p = msg('x', from); p.entry[0].changes[0].value.messages[0] = { id: 'wamid.tap' + (++mid), from: from || '491715550001', type: 'interactive', interactive: { list_reply: { id, title: id } } }; return hook(p); };
   assert.equal((await fn('waStatus', { action: 'save', offer: 'Wintercheck 29 €', hours: 'Mo-Fr 8-17 Uhr' }, 'USER-AL-T1-xxxxxxxxxxxxxxxx')).data.offer, 'Wintercheck 29 €');
   const pc = prompts.length, NEU = '491708880001';
   await hook(msg('Hallo!', NEU));
@@ -1815,14 +1819,34 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
   const svc = rows()[0].id; await tap(svc, NEU); const day = rows()[0].id; assert.match(day, /^day:/);
   await tap(day, NEU); const time = rows()[0].id; assert.match(time, /^time:/);
   await tap(time, NEU); assert.match(texts().at(-1), /Namen/);
-  await hook(msg('Nina Neu', NEU)); assert.match(texts().at(-1), /Kennzeichen/);
-  await hook(msg('AB-CD 12', NEU)); assert.match(texts().at(-1), /Bitte kurz prüfen/);
+  await hook(msg('Nina Neu', NEU)); assert.match(texts().at(-1), /Marke und Modell/);
+  await hook(msg('Skoda', NEU)); assert.match(texts().at(-1), /welches Modell/);
+  await hook(msg('Octavia', NEU)); assert.match(texts().at(-1), /Kennzeichen/);
+  await hook(msg('AB-CD 12', NEU)); assert.match(texts().at(-1), /Bitte kurz prüfen/); assert.match(texts().at(-1), /Skoda Octavia · AB-CD 12/);
   assert.equal(db.Appointment.length, b0, 'erst nach Bestätigung');
   await tap('confirm', NEU);
   const g = db.Appointment.at(-1);
-  assert.equal(db.Appointment.length, b0 + 1); assert.equal(g.customer_name, 'Nina Neu'); assert.equal(g.license_plate, 'AB-CD 12'); assert.equal(g.appointment_date, day.slice(4)); assert.equal(g.time_slot, time.slice(5)); assert.equal(g.status, 'offen'); assert.ok(g.service_id);
+  assert.equal(db.Appointment.length, b0 + 1); assert.equal(g.customer_name, 'Nina Neu'); assert.equal(g.license_plate, 'AB-CD 12'); assert.equal(g.vehicle_brand, 'Skoda'); assert.equal(g.vehicle_model, 'Octavia'); assert.match(g.notes, /nicht in der Kundenkartei/); assert.equal(g.appointment_date, day.slice(4)); assert.equal(g.time_slot, time.slice(5)); assert.equal(g.status, 'offen'); assert.ok(g.service_id);
   await tap('confirm', NEU); assert.equal(db.Appointment.length, b0 + 1, 'alter Button bucht nicht doppelt');
   await hook(msg('abbrechen', NEU)); assert.match(texts().at(-1), /nichts eingetragen/);
+  // Beim nächsten Mal ist das Fahrzeug bekannt; „Anderes Fahrzeug“ mit Kennzeichen in einer Zeile
+  await tap('book', NEU); await tap('svc:other', NEU); await tap(rows()[0].id, NEU); await tap(rows()[0].id, NEU);
+  assert.deepEqual(rows().map(r => r.id), ['veh:0', 'veh:new']); assert.equal(rows()[0].title, 'Skoda Octavia');
+  await tap('veh:new', NEU); await hook(msg('Mercedes Benz A 180, AB-XY 99', NEU));
+  assert.match(texts().at(-1), /Mercedes Benz A 180 · AB-XY 99/);
+  await tap('edit', NEU); await tap('chcar', NEU); assert.match(texts().at(-1), /welches Fahrzeug/); await tap('cancel', NEU);
+  // Erst nur das Kennzeichen → Marke/Modell wird nachgefragt, Kennzeichen bleibt
+  await tap('book', NEU); await tap('svc:other', NEU); await tap(rows()[0].id, NEU); await tap(rows()[0].id, NEU); await tap('veh:new', NEU);
+  await hook(msg('AB-ZZ-77', NEU)); assert.match(texts().at(-1), /Marke und welches Modell/);
+  await hook(msg('Opel Corsa', NEU)); assert.match(texts().at(-1), /Opel Corsa · AB-ZZ-77/); await tap('cancel', NEU);
+  // Gesprächsstand im Durable Object: schreiben, lesen, Löschfrist
+  { const mem = new Map(); let alarm = 0;
+    const o = new WaChat({ storage: { get: async k => mem.get(k), put: async (k, v) => { mem.set(k, v); }, setAlarm: async t => { alarm = t; }, deleteAll: async () => mem.clear() } });
+    const objs = new Map(); env.WA_CHAT = E.WA_CHAT = { idFromName: n => n, get: n => { if (!objs.has(n)) objs.set(n, new WaChat({ storage: (m => ({ get: async k => m.get(k), put: async (k, v) => { m.set(k, v); }, setAlarm: async () => {}, deleteAll: async () => m.clear() }))(new Map()) })); return { fetch: (u, i) => objs.get(n).fetch(new Request(u, i)) }; } };
+    await tap('book', '491708880002'); await tap(rows()[0].id, '491708880002'); const dd = rows()[0].id; await tap(dd, '491708880002'); await tap(rows()[0].id, '491708880002');
+    assert.match(texts().at(-1), /Namen/, 'Auswahl bleibt erhalten'); assert.equal(objs.size, 1);
+    await o.fetch(new Request('https://chat/', { method: 'PUT', body: '{"msgs":[]}' })); assert.ok(alarm > Date.now() + 29 * 864e5); await o.alarm(); assert.equal(mem.size, 0);
+    delete env.WA_CHAT; delete E.WA_CHAT; }
   // KI-Antwort ohne JSON wird als Text genutzt, statt weiterzuleiten
   const keep = E.AI; env.AI = E.AI = { async run() { return { response: 'Ja, wir prüfen auch Ihre Batterie.' }; } };
   const mb = mails.length; await hook(msg('Prüft ihr Batterien?', NEU)); assert.match(texts().at(-1), /Batterie/); assert.equal(mails.length, mb); env.AI = E.AI = keep;

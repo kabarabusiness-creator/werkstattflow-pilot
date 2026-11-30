@@ -1775,6 +1775,8 @@ function json(data, status, cors) {
   return new Response(JSON.stringify(data), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...cors } });
 }
 
+export { WaChat } from './whatsapp.js';
+
 export default {
   async scheduled(event, env, ctx) {
     if (event.cron === '30 1 * * *') {

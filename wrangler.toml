@@ -24,6 +24,15 @@ crons = ["30 1 * * *", "*/15 * * * *"]
 [[kv_namespaces]]
 binding = "PHOTOS"
 
+# WhatsApp-Gesprächsstand je Kunde (immer aktuell, löscht sich nach 30 Tagen selbst; im Free-Plan enthalten)
+[[durable_objects.bindings]]
+name = "WA_CHAT"
+class_name = "WaChat"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WaChat"]
+
 # KI (ALEX + Reifenscan) über Cloudflare Workers AI – kein API-Key, kostenloses Tageskontingent.
 # Auf dem Free-Plan wird nie etwas berechnet: ist das Kontingent leer, antwortet die KI bis 2 Uhr nachts nicht.
 [ai]
