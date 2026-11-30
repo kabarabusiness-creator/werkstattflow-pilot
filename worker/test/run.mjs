@@ -6,6 +6,7 @@ import worker from '../src/index.js';
 import { finCheckDigit, normalizeRegistration, parseRegistrationLines } from '../src/ai.js';
 import { planTasks } from '../src/tasks.js';
 import { bookingKey } from '../src/booking.js';
+import { createHmac } from 'node:crypto';
 
 const sha = s => createHash('sha256').update(s).digest('hex');
 const APP = 'app1';
@@ -33,6 +34,7 @@ globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url); const method = init.method || 'GET';
   if (u.host.endsWith('github.io') || u.host === 'autoleitwerk.base44.app' || u.host === 'login.autoleitwerk.de') return new Response('<html></html>', { status: globalThis.SITE_STATUS || 200 });
   if (u.host === 'api.uptimerobot.com') { globalThis.UR_CALLS = (globalThis.UR_CALLS || 0) + 1; const f = new URLSearchParams(init.body); assert.equal(f.get('api_key'), 'ur-test'); return new Response(JSON.stringify(globalThis.UR_RESPONSE), { status: 200 }); }
+  if (u.host === 'graph.facebook.com') { assert.equal(init.headers.Authorization, 'Bearer WA-TOKEN'); (globalThis.WA_SENT = globalThis.WA_SENT || []).push({ path: u.pathname, body: JSON.parse(init.body) }); return new Response(globalThis.WA_FAIL ? '{"error":{"message":"Template not found"}}' : '{"messages":[{"id":"wamid.x"}]}', { status: globalThis.WA_FAIL ? 400 : 200 }); }
   if (u.host === 'api.resend.com') { assert.equal(init.headers.Authorization, 'Bearer RE_TEST'); mails.push(JSON.parse(init.body)); return new Response('{"id":"m1"}', { status: 200 }); }
   if (u.pathname.endsWith('/entities/User/me')) {
     const a = (init.headers && (init.headers.Authorization || init.headers.authorization)) || '';
@@ -1659,6 +1661,101 @@ await t('Online-Termin für Neukunden: nur freigeschaltet, freie Zeiten, Pflicht
   // (Sperre wirkt nach spätestens 30 s Zwischenspeicher; hier direkt über die frische Abfrage, weil der Zwischenspeicher noch „aus“ kennt)
   ws.is_active = false; assert.equal((await page('?k=' + key)).status, 404); ws.is_active = undefined;
   ws.enabled_modules = before;
+});
+
+await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eigene Nummer, Termin, Übergabe, STOP, Erinnerungen', async () => {
+  const E = { ...env, WA_TOKEN: 'WA-TOKEN', WA_APP_SECRET: 'app-secret', WA_VERIFY_TOKEN: 'verify-me', ALLOWED_ORIGINS: env.ALLOWED_ORIGINS + ',https://autoleitwerk.base44.app' };
+  const ws = db.Workshop.find(w => w.code === 'AL-T1'); const before = ws.enabled_modules;
+  globalThis.WA_SENT = [];
+  const hook = async (payload, sig) => {
+    const raw = JSON.stringify(payload);
+    const r = await worker.fetch(new Request('https://api.test/wa/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': 'sha256=' + (sig || createHmac('sha256', 'app-secret').update(raw).digest('hex')) }, body: raw }), E, ctx);
+    await Promise.all(pending.splice(0));
+    return r.status;
+  };
+  let mid = 0;
+  const msg = (text, from = '491715550001', pn = '1110001') => ({ object: 'whatsapp_business_account', entry: [{ changes: [{ value: { metadata: { phone_number_id: pn }, contacts: [{ wa_id: from, profile: { name: 'Kunde A' } }], messages: [{ id: 'wamid.in' + (++mid), from, type: 'text', text: { body: text } }] } }] }] });
+  const texts = () => WA_SENT.filter(x => x.body.type === 'text').map(x => x.body.text.body);
+  const fn = (name, body, tok) => worker.fetch(new Request('https://api.test/fn/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://autoleitwerk.base44.app', Authorization: 'Bearer ' + tok }, body: JSON.stringify(body) }), E, ctx).then(async r => ({ status: r.status, data: await r.json() }));
+  // Webhook-Bestätigung
+  const v = await worker.fetch(new Request('https://api.test/wa/webhook?hub.mode=subscribe&hub.verify_token=verify-me&hub.challenge=4711'), E, ctx);
+  assert.equal(v.status, 200); assert.equal(await v.text(), '4711');
+  assert.equal((await worker.fetch(new Request('https://api.test/wa/webhook?hub.mode=subscribe&hub.verify_token=falsch&hub.challenge=1'), E, ctx)).status, 403);
+  // Falsche Signatur
+  assert.equal(await hook(msg('Hallo'), 'a'.repeat(64)), 401);
+  // Nummer noch keiner Werkstatt zugeordnet → keine Antwort
+  assert.equal(await hook(msg('Hallo')), 200); assert.equal(texts().length, 0);
+  // Zuordnen nur als Plattform-Admin
+  assert.equal((await fn('waConfig', { workshop_code: 'AL-T1', phone_number_id: '1110001' }, 'USER-AL-T1-xxxxxxxxxxxxxxxx')).status, 403);
+  const c = await fn('waConfig', { workshop_code: 'AL-T1', phone_number_id: '1110001', display_phone: '+49 6021 123' }, 'USER-ADMIN-xxxxxxxxxxxxxxxx');
+  assert.equal(c.status, 200, JSON.stringify(c.data)); assert.equal(c.data.config.templates.hu, 'al_hu_erinnerung');
+  assert.equal((await fn('waConfig', { workshop_code: 'AL-T2', phone_number_id: '1110001' }, 'USER-ADMIN-xxxxxxxxxxxxxxxx')).status, 409, 'Nummer nur einmal');
+  // Modul aus → keine Antwort
+  ws.enabled_modules = undefined;
+  await hook(msg('Hallo')); assert.equal(texts().length, 0);
+  ws.enabled_modules = JSON.stringify({ whatsapp: true });
+  assert.equal((await fn('waStatus', {}, 'USER-AL-T1-xxxxxxxxxxxxxxxx')).data.ready, true);
+  // Daten: Kunde mit dieser Nummer, ein eigener und ein fremder Auftrag
+  db.Customer = [...(db.Customer || []).filter(x => !String(x.id).startsWith('cwa')),
+    { id: 'cwa1', workshop_code: 'AL-T1', name: 'Kunde A', mobile: '0171 5550001', email: 'kunde@example.com', marketing_consent: true },
+    { id: 'cwa2', workshop_code: 'AL-T1', name: 'Ohne Einwilligung', mobile: '0171 5550002', marketing_consent: false }];
+  db.Order.push({ id: 'owa1', workshop_code: 'AL-T1', customer_name: 'Kunde A', phone: '+49 171 5550001', license_plate: 'AB-WA-1', vehicle_brand: 'VW', vehicle_model: 'Golf', status: 'reparatur_laeuft', estimated_completion_text: 'heute 16 Uhr' });
+  db.Order.push({ id: 'owa2', workshop_code: 'AL-T2', customer_name: 'Fremd', phone: '0171 5550001', license_plate: 'XX-FREMD-9', status: 'abholbereit' });
+  let prompts = [];
+  env.AI = E.AI = { async run(model, input) {
+    const sys = input.messages[0].content; prompts.push(sys); const last = input.messages.at(-1).content;
+    if (/kaputt/.test(last)) throw new Error('upstream 500');
+    if (/Stand/.test(last)) return { response: '{"reply":"Ihr VW Golf (AB-WA-1) ist in Reparatur, voraussichtlich heute 16 Uhr fertig.","action":"none"}' };
+    if (/Mensch/.test(last)) return { response: '{"reply":"Ich gebe Sie an das Team weiter.","action":"handoff","reason":"Kunde will Mitarbeiter"}' };
+    if (/belegt/.test(last)) return { response: '{"reply":"Eingetragen!","action":"book","date":"2000-01-01","time":"08:00","name":"Kunde A"}' };
+    if (/passt/.test(last)) { const m = sys.match(/- (\d{4}-\d{2}-\d{2}) \([^)]*\): (\d{2}:\d{2})/); return { response: JSON.stringify({ reply: 'Eingetragen!', action: 'book', date: m[1], time: m[2], anliegen: 'Ölwechsel', name: 'Kunde A' }) }; }
+    return { response: '{"reply":"Gern, wie kann ich helfen?","action":"none"}' };
+  } };
+  await hook(msg('Was ist der Stand bei meinem Auto?'));
+  assert.match(texts().at(-1), /in Reparatur/);
+  assert.match(prompts.at(-1), /AB-WA-1/); assert.ok(!prompts.at(-1).includes('XX-FREMD-9'), 'fremde Werkstatt bleibt draußen');
+  assert.match(prompts.at(-1), /Freie Termine/); assert.match(prompts.at(-1), /Inspektion/, 'Leistungen im Wissen');
+  // Unbekannte Nummer sieht keinen Auftrag
+  await hook(msg('Stand?', '491709999999'));
+  assert.ok(!prompts.at(-1).includes('AB-WA-1'));
+  // Doppelte Zustellung → nur eine Antwort
+  const dup = msg('Hallo'); const n0 = texts().length; await hook(dup); await hook(dup); assert.equal(texts().length, n0 + 1);
+  // Termin: nicht freier Termin wird nicht eingetragen
+  const a0 = db.Appointment.length;
+  await hook(msg('Der Termin der belegt ist')); assert.equal(db.Appointment.length, a0); assert.match(texts().at(-1), /nicht frei/);
+  // Termin bestätigt → Anfrage im Dashboard + Mail an Werkstatt
+  const m0 = mails.length;
+  await hook(msg('Ja, das passt'));
+  const ap = db.Appointment.at(-1);
+  assert.equal(db.Appointment.length, a0 + 1); assert.equal(ap.workshop_code, 'AL-T1'); assert.equal(ap.phone, '+491715550001'); assert.equal(ap.status, 'offen'); assert.equal(ap.notification_channel, 'whatsapp'); assert.equal(ap.customer_id, 'cwa1');
+  assert.match(texts().at(-1), /Terminanfrage für .* ist eingetragen/); assert.equal(mails.length, m0 + 1); assert.equal(mails.at(-1).to[0], 'a@b.de');
+  // Übergabe an das Team → Mail mit Verlauf (höchstens einmal in 2 Stunden)
+  await hook(msg('Ich will einen Mensch sprechen')); assert.equal(mails.length, m0 + 2); assert.match(mails.at(-1).subject, /braucht Ihr Team/);
+  await hook(msg('Mensch bitte!')); assert.equal(mails.length, m0 + 2, 'keine Mail-Flut');
+  // KI fällt aus → freundliche Antwort, kein Absturz
+  await hook(msg('kaputt', '491709999998')); assert.match(texts().at(-1), /an das Team .* weitergegeben/);
+  // Erinnerungen per WhatsApp: nur mit Einwilligung und Nummer
+  const soon = new Date(Date.now() + 10 * 864e5).toISOString().slice(0, 10);
+  db.Vehicle = [...(db.Vehicle || []).filter(x => !String(x.id).startsWith('vwa')),
+    { id: 'vwa1', workshop_code: 'AL-T1', license_plate: 'AB-WA-1', customer_id: 'cwa1', vehicle_brand: 'VW', vehicle_model: 'Golf', tuv_next_date: soon },
+    { id: 'vwa2', workshop_code: 'AL-T1', license_plate: 'AB-WA-2', customer_id: 'cwa2', tuv_next_date: soon }];
+  const pv = await fn('waReminder', { kind: 'hu', days: 30 }, 'USER-AL-T1-xxxxxxxxxxxxxxxx');
+  assert.equal(pv.status, 200, JSON.stringify(pv.data));
+  const st = Object.fromEntries(pv.data.items.map(i => [i.license_plate, i.status]));
+  assert.equal(st['AB-WA-1'], 'bereit'); assert.equal(st['AB-WA-2'], 'keine_einwilligung');
+  const s0 = WA_SENT.length;
+  const sent = await fn('waReminder', { kind: 'hu', days: 30, action: 'send' }, 'USER-AL-T1-xxxxxxxxxxxxxxxx');
+  assert.equal(sent.data.sent, 1); const tpl = WA_SENT.at(-1).body;
+  assert.equal(WA_SENT.length, s0 + 1); assert.equal(tpl.type, 'template'); assert.equal(tpl.template.name, 'al_hu_erinnerung'); assert.equal(tpl.to, '491715550001');
+  assert.deepEqual(tpl.template.components[0].parameters.map(p => p.text).slice(0, 2), ['Kunde A', 'AB-WA-1']);
+  assert.equal((await fn('waReminder', { kind: 'hu', days: 30 }, 'USER-AL-T1-xxxxxxxxxxxxxxxx')).data.items.find(i => i.license_plate === 'AB-WA-1').status, 'bereits_erinnert');
+  // STOP → abgemeldet, Einwilligung entfernt
+  await hook(msg('STOP'));
+  assert.match(texts().at(-1), /keine Erinnerungen mehr/); assert.equal(db.Customer.find(x => x.id === 'cwa1').marketing_consent, false);
+  assert.ok(db.ReminderLog.some(l => l.kind === 'wa_optout' && l.phone === '491715550001'));
+  db.ReminderLog = db.ReminderLog.filter(l => !(l.channel === 'whatsapp' && l.kind === 'hu')); db.Customer.find(x => x.id === 'cwa1').marketing_consent = true;
+  assert.equal((await fn('waReminder', { kind: 'hu', days: 30 }, 'USER-AL-T1-xxxxxxxxxxxxxxxx')).data.items.find(i => i.license_plate === 'AB-WA-1').status, 'abgemeldet', 'STOP gilt auch bei späterer Einwilligung, bis die Werkstatt es zurücknimmt');
+  ws.enabled_modules = before; delete env.AI;
 });
 console.log(results.join('\n'));
 if (results.some(r => r.startsWith('✗'))) process.exit(1);

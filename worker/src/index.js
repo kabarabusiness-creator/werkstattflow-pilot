@@ -20,6 +20,7 @@ import { alexAsk, tireScan, berichtsheftDraft } from './ai.js';
 import { offerPageHtml, offerExpired } from './tires.js';
 import { handleFunction } from './dash.js';
 import { publicBookingPage } from './booking.js';
+import { waWebhook, waFunction } from './whatsapp.js';
 import { groupTasks, siblingIds } from './tasks.js';
 import { syncInvoiceMirror } from './invoices.js';
 import { handleCeo, readSettings, parseModules, logError, storeTicket } from './ceo.js';
@@ -1767,6 +1768,9 @@ function corsHeaders(request, env) {
     'Vary': 'Origin',
   };
 }
+function waDeps(db) {
+  return { db, env: null, HttpError, rateLimit, readSettings, parseModules, cachedList, invalidate, workshopInfo, sendMail, mailHtml, fmtDate, nowIso, berlinToday, berlinNowMinutes, TIME_SLOTS, DASHBOARD_URL, vehicleReminderList, logError };
+}
 function json(data, status, cors) {
   return new Response(JSON.stringify(data), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...cors } });
 }
@@ -1853,6 +1857,8 @@ async function handleFetch(request, env, ctx) {
         return new Response(obj.value, { headers });
       }
       const db = new Base44(env);
+      // WhatsApp-Webhook braucht den unveränderten Text für die Signaturprüfung → vor dem JSON-Lesen
+      if (path === '/wa/webhook') return await waWebhook(waDeps(db), env, request, ctx);
       let body = {};
       if (request.method === 'POST' && !(request.headers.get('Content-Type') || '').includes('form')) {
         const len = Number(request.headers.get('Content-Length') || 0);
@@ -1875,7 +1881,7 @@ async function handleFetch(request, env, ctx) {
       if (path === '/portalApi') return json(await portalApi(db, body, env, ctx, url.origin), 200, cors);
       if (path === '/fn/portalApi' && request.method === 'POST') return json(await portalApi(db, body, env, ctx, url.origin), 200, cors);
       if (path.startsWith('/fn/') && request.method === 'POST') {
-        const r = await handleFunction(path.slice(4), body, { db, env, request, origin: url.origin, h: { gate: (c, m) => workshopGate(db, env, c, m), getData: c => getTabletData(db, { workshop_code: c }), mailPortalLink: o => mailPortalLink(env, db, o), HttpError, sha256Hex, randomHex, decodeDataUrl, rateLimit, mailWorkshopMessage, mailSupportChat, storeAttachment, cleanAttachments, ATTACH_MARK, storeTicket, mailStatusUpdate, mailAppointmentConfirm, mailReviewRequest, storeMedia, tireReminder: (code, b) => tireReminder(db, env, code, b, url.origin), vehicleReminder: (code, b) => vehicleReminder(db, env, code, b, url.origin), runSubscriptions: code => runSubscriptions(db, code), sendMail: o => sendMail(env, db, o), mailHtml, contactFooter, workshopInfo: c => workshopInfo(db, c), invalidate, dashboardUrl: DASHBOARD_URL }, ctx });
+        const r = await handleFunction(path.slice(4), body, { db, env, request, origin: url.origin, h: { gate: (c, m) => workshopGate(db, env, c, m), wa: (n, b, u, c) => waFunction(n, b, u, c, { ...waDeps(db), env }), getData: c => getTabletData(db, { workshop_code: c }), mailPortalLink: o => mailPortalLink(env, db, o), HttpError, sha256Hex, randomHex, decodeDataUrl, rateLimit, mailWorkshopMessage, mailSupportChat, storeAttachment, cleanAttachments, ATTACH_MARK, storeTicket, mailStatusUpdate, mailAppointmentConfirm, mailReviewRequest, storeMedia, tireReminder: (code, b) => tireReminder(db, env, code, b, url.origin), vehicleReminder: (code, b) => vehicleReminder(db, env, code, b, url.origin), runSubscriptions: code => runSubscriptions(db, code), sendMail: o => sendMail(env, db, o), mailHtml, contactFooter, workshopInfo: c => workshopInfo(db, c), invalidate, dashboardUrl: DASHBOARD_URL }, ctx });
         invalidate('Order');
         if (r instanceof Response) { const hd = new Headers(r.headers); for (const [k, v] of Object.entries(cors)) hd.set(k, v); hd.set('Access-Control-Expose-Headers', 'Content-Disposition'); return new Response(r.body, { status: r.status, headers: hd }); }
         return json(r, 200, cors);

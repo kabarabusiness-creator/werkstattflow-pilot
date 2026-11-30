@@ -20,6 +20,7 @@ import { TIRE_SUPPLIERS, PL_PREFIX, priceListPut, priceListMetas, priceSearch, t
 import { planTasks } from './tasks.js';
 import { bookingKey, bookingEnabled } from './booking.js';
 import { parseModules } from './ceo.js';
+import { WA_FUNCTIONS } from './whatsapp.js';
 
 const TOKEN_TTL_MIN = 30;
 const SLOT_LABELS = { 1: 'Reifenflanke', 2: 'Lauffläche', 3: 'Felge' };
@@ -314,6 +315,14 @@ export async function handleFunction(name, body, c) {
     let code = user.workshop_code;
     if (!code) { const ws = await db.list('Workshop', { owner_user_id: user.id }, { limit: 1 }); code = ws[0] ? ws[0].code : ''; }
     return code;
+  }
+  // WhatsApp-Assistent: Status, Nummer verbinden (nur Plattform-Admin), HU-/Service-Erinnerungen per WhatsApp
+  if (WA_FUNCTIONS.has(name)) {
+    const user = await authUser();
+    const code = await workshopOf(user);
+    if (name !== 'waConfig') { if (!code) throw new HttpError(403, 'no_workshop'); await h.gate(code); }
+    rateLimit('wa:' + name + ':' + user.id + ':' + (body.action === 'send' ? 's' : 'p'), body.action === 'send' ? 6 : 60, 3600_000);
+    return h.wa(name, body, user, code);
   }
   if (name === 'alexChat') {
     const user = await authUser();
