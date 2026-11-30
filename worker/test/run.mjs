@@ -1720,7 +1720,7 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
   };
   let mid = 0;
   const msg = (text, from = '491715550001', pn = '1110001') => ({ object: 'whatsapp_business_account', entry: [{ changes: [{ value: { metadata: { phone_number_id: pn }, contacts: [{ wa_id: from, profile: { name: 'Kunde A' } }], messages: [{ id: 'wamid.in' + (++mid), from, type: 'text', text: { body: text } }] } }] }] });
-  const texts = () => WA_SENT.filter(x => x.body.type === 'text').map(x => x.body.text.body);
+  const texts = () => WA_SENT.filter(x => x.body.type === 'text' || x.body.type === 'interactive').map(x => x.body.type === 'text' ? x.body.text.body : x.body.interactive.body.text);
   const fn = (name, body, tok) => worker.fetch(new Request('https://api.test/fn/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://autoleitwerk.base44.app', Authorization: 'Bearer ' + tok }, body: JSON.stringify(body) }), E, ctx).then(async r => ({ status: r.status, data: await r.json() }));
   // Webhook-Bestätigung
   const v = await worker.fetch(new Request('https://api.test/wa/webhook?hub.mode=subscribe&hub.verify_token=verify-me&hub.challenge=4711'), E, ctx);
@@ -1757,7 +1757,7 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
     return { response: '{"reply":"Gern, wie kann ich helfen?","action":"none"}' };
   } };
   await hook(msg('Was ist der Stand bei meinem Auto?'));
-  assert.match(texts().at(-1), /in Reparatur/); assert.match(texts().at(-1), /^Hallo! Hier antwortet der digitale Assistent \(KI\)/, 'KI wird offengelegt');
+  assert.match(texts().at(-1), /in Reparatur/); assert.match(texts().at(-1), /^Hallo! Ich bin Alex, der digitale Assistent \(KI\)/, 'KI wird offengelegt');
   await hook(msg('Danke')); assert.ok(!/digitale Assistent/.test(texts().at(-1)), 'nur beim ersten Mal');
   assert.match(prompts.at(-1), /AB-WA-1/); assert.ok(!prompts.at(-1).includes('XX-FREMD-9'), 'fremde Werkstatt bleibt draußen');
   assert.match(prompts.at(-1), /Freie Termine/); assert.match(prompts.at(-1), /Inspektion/, 'Leistungen im Wissen');
@@ -1795,6 +1795,37 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
   assert.equal(WA_SENT.length, s0 + 1); assert.equal(tpl.type, 'template'); assert.equal(tpl.template.name, 'al_hu_erinnerung'); assert.equal(tpl.to, '491715550001');
   assert.deepEqual(tpl.template.components[0].parameters.map(p => p.text).slice(0, 2), ['Kunde A', 'AB-WA-1']);
   assert.equal((await fn('waReminder', { kind: 'hu', days: 30 }, 'USER-AL-T1-xxxxxxxxxxxxxxxx')).data.items.find(i => i.license_plate === 'AB-WA-1').status, 'bereits_erinnert');
+  // Begrüßung: Werkstattname, Alex, Menü – ohne KI
+  const last = () => WA_SENT.filter(x => x.body.type === 'text' || x.body.type === 'interactive').at(-1).body;
+  const tap = (id, from) => { const p = msg('x', from); p.entry[0].changes[0].value.messages[0] = { id: 'wamid.tap' + (++mid), from: from || '491715550001', type: 'interactive', interactive: { list_reply: { id, title: id } } }; return hook(p); };
+  assert.equal((await fn('waStatus', { action: 'save', offer: 'Wintercheck 29 €', hours: 'Mo-Fr 8-17 Uhr' }, 'USER-AL-T1-xxxxxxxxxxxxxxxx')).data.offer, 'Wintercheck 29 €');
+  const pc = prompts.length, NEU = '491708880001';
+  await hook(msg('Hallo!', NEU));
+  assert.equal(prompts.length, pc, 'Begrüßung braucht keine KI');
+  assert.match(texts().at(-1), /Willkommen bei .+\nIch bin Alex/); assert.match(texts().at(-1), /Wintercheck 29 €/); assert.equal(last().interactive.type, 'list');
+  assert.deepEqual(last().interactive.action.sections[0].rows.map(r => r.id), ['book', 'prices', 'offers', 'status', 'info', 'team']);
+  for (const r of last().interactive.action.sections[0].rows) assert.ok(r.title.length <= 24);
+  await tap('offers', NEU); assert.match(texts().at(-1), /Wintercheck/);
+  await tap('prices', NEU); assert.match(texts().at(-1), /Inspektion/);
+  await tap('info', NEU); assert.match(texts().at(-1), /Mo-Fr 8-17 Uhr/);
+  // Geführte Buchung: Leistung → Tag → Uhrzeit → Name → Kennzeichen → bestätigen
+  const rows = () => last().interactive.action.sections[0].rows;
+  const b0 = db.Appointment.length;
+  await tap('book', NEU); assert.ok(rows().some(r => r.id === 'svc:other'));
+  const svc = rows()[0].id; await tap(svc, NEU); const day = rows()[0].id; assert.match(day, /^day:/);
+  await tap(day, NEU); const time = rows()[0].id; assert.match(time, /^time:/);
+  await tap(time, NEU); assert.match(texts().at(-1), /Namen/);
+  await hook(msg('Nina Neu', NEU)); assert.match(texts().at(-1), /Kennzeichen/);
+  await hook(msg('AB-CD 12', NEU)); assert.match(texts().at(-1), /Bitte kurz prüfen/);
+  assert.equal(db.Appointment.length, b0, 'erst nach Bestätigung');
+  await tap('confirm', NEU);
+  const g = db.Appointment.at(-1);
+  assert.equal(db.Appointment.length, b0 + 1); assert.equal(g.customer_name, 'Nina Neu'); assert.equal(g.license_plate, 'AB-CD 12'); assert.equal(g.appointment_date, day.slice(4)); assert.equal(g.time_slot, time.slice(5)); assert.equal(g.status, 'offen'); assert.ok(g.service_id);
+  await tap('confirm', NEU); assert.equal(db.Appointment.length, b0 + 1, 'alter Button bucht nicht doppelt');
+  await hook(msg('abbrechen', NEU)); assert.match(texts().at(-1), /nichts eingetragen/);
+  // KI-Antwort ohne JSON wird als Text genutzt, statt weiterzuleiten
+  const keep = E.AI; env.AI = E.AI = { async run() { return { response: 'Ja, wir prüfen auch Ihre Batterie.' }; } };
+  const mb = mails.length; await hook(msg('Prüft ihr Batterien?', NEU)); assert.match(texts().at(-1), /Batterie/); assert.equal(mails.length, mb); env.AI = E.AI = keep;
   // STOP → abgemeldet, Einwilligung entfernt
   await hook(msg('STOP'));
   assert.match(texts().at(-1), /keine Erinnerungen mehr/); assert.equal(db.Customer.find(x => x.id === 'cwa1').marketing_consent, false);

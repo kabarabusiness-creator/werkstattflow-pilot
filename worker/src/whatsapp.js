@@ -1,6 +1,7 @@
 // WhatsApp-Agent für Kfz-Werkstätten (Meta WhatsApp Cloud API, ohne Zwischenanbieter).
 //
-// 1) Kunde schreibt der Werkstatt-Nummer → Meta ruft /wa/webhook → die KI (Cloudflare Workers AI)
+// 1) Kunde schreibt der Werkstatt-Nummer → Meta ruft /wa/webhook → Assistent „Alex“: Begrüßung mit Menü und
+//    geführte Terminbuchung laufen fest programmiert, freie Fragen beantwortet die KI (Cloudflare Workers AI). Sie
 //    beantwortet Fragen zur Werkstatt, nennt den Stand des eigenen Auftrags, fragt Termine an und
 //    übergibt schwierige Fälle per Mail an die Werkstatt. Nur Werkstatt-Themen (Meta verbietet
 //    allgemeine KI-Assistenten auf der Business-Plattform).
@@ -12,7 +13,7 @@
 // Vorlagen, Modul „whatsapp“ und Zuordnung. waConfig ändert/entfernt nur die Zuordnung.
 // Gespräche liegen 30 Tage im KV-Speicher (nur letzte 20 Nachrichten), danach automatisch gelöscht.
 
-import { runAi, parseJsonLoose, TEXT_MODEL } from './ai.js';
+import { runAi, parseJsonLoose, TEXT_MODEL, ALEX_MODEL } from './ai.js';
 
 export const WA_FUNCTIONS = new Set(['waStatus', 'waConfig', 'waActivate', 'waReminder']);
 const GRAPH = env => `https://graph.facebook.com/${env.WA_GRAPH_VERSION || 'v23.0'}`;
@@ -55,6 +56,7 @@ const convKey = (code, id) => `wa:conv:${code}:${id}`;
 async function kvJson(env, key) { try { return env.PHOTOS ? await env.PHOTOS.get(key, { type: 'json' }) : null; } catch { return null; } }
 async function kvPut(env, key, val, ttl) { if (env.PHOTOS) await env.PHOTOS.put(key, JSON.stringify(val), ttl ? { expirationTtl: ttl } : undefined); }
 export const waConfigOf = (env, code) => kvJson(env, cfgKey(code));
+const contentKey = code => `wa:content:${code}`;
 
 /* ---------- Meta Cloud API ---------- */
 async function graph(env, path, payload, { method = 'POST', form } = {}) {
@@ -72,6 +74,16 @@ async function graph(env, path, payload, { method = 'POST', form } = {}) {
   return data;
 }
 export const sendText = (env, pn, to, text) => graph(env, `${pn}/messages`, { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { preview_url: false, body: String(text).slice(0, 1500) } });
+// Auswahlliste bzw. Antwort-Buttons (nur innerhalb von 24 h nach der Kundennachricht erlaubt – also bei Antworten)
+async function sendReply(env, pn, to, text, ui) {
+  if (!ui) return sendText(env, pn, to, text);
+  const body = { text: String(text).slice(0, 1024) };
+  const interactive = ui.rows
+    ? { type: 'list', body, action: { button: ui.button.slice(0, 20), sections: [{ title: 'Auswahl', rows: ui.rows.slice(0, 10).map(r => ({ id: r.id, title: String(r.title).slice(0, 24), ...(r.description ? { description: String(r.description).slice(0, 72) } : {}) })) }] } }
+    : { type: 'button', body, action: { buttons: ui.buttons.slice(0, 3).map(([id, title]) => ({ type: 'reply', reply: { id, title: String(title).slice(0, 20) } })) } };
+  try { return await graph(env, `${pn}/messages`, { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'interactive', interactive }); }
+  catch (e) { return sendText(env, pn, to, text); }
+}
 const sendTemplate = (env, pn, to, name, params, lang = 'de') => graph(env, `${pn}/messages`, { messaging_product: 'whatsapp', to, type: 'template',
   template: { name, language: { code: lang }, components: [{ type: 'body', parameters: params.map(t => ({ type: 'text', text: clean(t, 200) || '–' })) }] } });
 const markRead = (env, pn, id) => graph(env, `${pn}/messages`, { messaging_product: 'whatsapp', status: 'read', message_id: id }).catch(() => {});
@@ -130,6 +142,36 @@ function messageText(m) {
   if (m.type === 'interactive') { const i = m.interactive || {}; return (i.button_reply && i.button_reply.title) || (i.list_reply && i.list_reply.title); }
   return null;
 }
+// ID eines angetippten Menüpunkts bzw. Buttons
+function messageChoice(m) {
+  const i = m.type === 'interactive' ? m.interactive || {} : {};
+  return String((i.button_reply && i.button_reply.id) || (i.list_reply && i.list_reply.id) || '').slice(0, 200);
+}
+
+const ASSISTANT = 'Alex';
+const FLOW_TTL_MS = 3600_000;
+const MAX_OPEN_REQUESTS = 3;
+const GREETING_RE = /^\s*(hallo+|hi|hey|huhu|moin( moin)?|servus|grü(ß|ss) (gott|dich)|guten (morgen|tag|abend)|men(ü|ue|u)|start)([ ,]+(zusammen|alex|team))?[\s!.,👋🙂😊]*$/iu;
+const BOOK_RE = /^\s*(termin(e)?|termin (buchen|vereinbaren|machen|anfragen)|ich (möchte|will|brauche|hätte gern(e)?)( gern(e)?)? einen termin( (buchen|vereinbaren|machen))?)[\s!.?]*$/i;
+const PRICES_RE = /^\s*(preise?|leistungen|preisliste|leistungen ?(&|und) ?preise)[\s!.?]*$/i;
+const OFFERS_RE = /^\s*(angebote?|aktionen?|rabatte?)[\s!.?]*$/i;
+const CANCEL_RE = /^\s*(abbrechen|abbruch|doch nicht|stornieren)[\s!.]*$/i;
+
+const price = x => x.base_price ? `ab ${x.base_price} €` : x.price_range_min ? `ab ${x.price_range_min} €` : '';
+const duration = x => x.estimated_duration_minutes ? `ca. ${x.estimated_duration_minutes} Min.` : '';
+const cut = (s, n) => { const t = String(s || ''); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
+
+const MENU = {
+  button: 'Menü öffnen',
+  rows: [
+    { id: 'book', title: 'Termin buchen', description: 'Freien Tag und Uhrzeit wählen' },
+    { id: 'prices', title: 'Leistungen & Preise', description: 'Was wir anbieten' },
+    { id: 'offers', title: 'Aktuelle Angebote', description: 'Aktionen und Tipps zur Saison' },
+    { id: 'status', title: 'Stand meines Autos', description: 'Wie weit ist der Auftrag?' },
+    { id: 'info', title: 'Kontakt & Zeiten', description: 'Adresse, Telefon, Öffnungszeiten' },
+    { id: 'team', title: 'Mitarbeiter sprechen', description: 'Das Team meldet sich bei Ihnen' },
+  ],
+};
 
 async function handleMessage(d, env, pn, m, profileName) {
   const { db } = d;
@@ -147,12 +189,15 @@ async function handleMessage(d, env, pn, m, profileName) {
   const from = String(m.from);
   markRead(env, pn, m.id);
   const conv = (await kvJson(env, convKey(code, from))) || { msgs: [] };
+  if (conv.flow && Date.now() - new Date(conv.flow.at).getTime() > FLOW_TTL_MS) delete conv.flow;
   const save = () => { conv.msgs = conv.msgs.slice(-MAX_HISTORY); return kvPut(env, convKey(code, from), conv, CONV_TTL); };
   const info = await d.workshopInfo(db, code);
-  // Beim ersten Kontakt offenlegen, dass hier eine KI antwortet
-  const reply = async text => {
-    if (!conv.disclosed) { text = `Hallo! Hier antwortet der digitale Assistent (KI) von ${info.name}. ${text}`; conv.disclosed = true; }
-    conv.msgs.push({ r: 'a', t: text, at: d.nowIso() }); await save(); await sendText(env, pn, from, text);
+  // ui: { rows, button } = Auswahlliste, { buttons: [[id, Titel]] } = bis zu 3 Antwort-Buttons
+  const reply = async (text, ui) => {
+    // Beim ersten Kontakt vorstellen und offenlegen, dass hier eine KI antwortet
+    if (!conv.disclosed) { text = `Hallo! Ich bin ${ASSISTANT}, der digitale Assistent (KI) von ${info.name}.\n\n${text}`; conv.disclosed = true; }
+    conv.msgs.push({ r: 'a', t: text, at: d.nowIso() }); await save();
+    await sendReply(env, pn, from, text, ui);
   };
   const text = clean(messageText(m), 1000);
   if (!text) {
@@ -164,52 +209,276 @@ async function handleMessage(d, env, pn, m, profileName) {
 
   // Abmeldung von Erinnerungen
   if (OPTOUT_RE.test(text)) {
+    delete conv.flow;
     await optOut(d, code, from);
     return reply(`Erledigt – Sie erhalten von ${info.name} keine Erinnerungen mehr per WhatsApp. Fragen beantworte ich Ihnen hier natürlich weiterhin.`);
   }
-  try { d.rateLimit(`wa:${code}:${from}`, 30, 3600_000); }
+  try { d.rateLimit(`wa:${code}:${from}`, 40, 3600_000); }
   catch { if (!conv.limited) { conv.limited = true; await save(); await handoff(d, env, code, info, from, conv, 'Sehr viele Nachrichten in kurzer Zeit'); } return; }
 
   const ctx = await customerContext(d, code, from);
-  ctx.services = (await d.cachedList(db, 'Service')).filter(x => x.workshop_code === code && x.is_active !== false).slice(0, 25)
-    .map(x => `${x.name}${x.base_price ? ' ab ' + x.base_price + ' €' : x.price_range_min ? ' ab ' + x.price_range_min + ' €' : ''}${x.estimated_duration_minutes ? ' (ca. ' + x.estimated_duration_minutes + ' Min.)' : ''}`);
-  if (!conv.name && ctx.customerName) conv.name = ctx.customerName;
-  const slots = await freeSlotsAhead(d, code, 6);
-  let out;
-  try {
-    const r = await runAi(env, TEXT_MODEL, { messages: buildPrompt(info, ctx, slots, conv, d), max_tokens: 400, temperature: 0.2 });
-    out = parseJsonLoose(typeof r === 'string' ? r : r && (typeof r.response === 'string' ? r.response : r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content)));
-  } catch (e) { out = null; }
-  if (!out || typeof out.reply !== 'string' || !out.reply.trim()) {
-    await handoff(d, env, code, info, from, conv, 'Die KI konnte gerade nicht antworten');
-    return reply(`Danke für Ihre Nachricht! Ich habe sie an das Team von ${info.name} weitergegeben – wir melden uns schnellstmöglich.${info.phone ? ' Eilig? Telefon: ' + info.phone : ''}`);
+  const services = (await d.cachedList(db, 'Service')).filter(x => x.workshop_code === code && x.is_active !== false);
+  const content = (await kvJson(env, contentKey(code))) || {};
+  const s = { d, env, ws, code, from, conv, info, ctx, services, content, reply, text, save };
+
+  const choice = messageChoice(m);
+  if (choice) return onChoice(s, choice);
+  if (CANCEL_RE.test(text) && conv.flow) return cancelBooking(s);
+  if (GREETING_RE.test(text)) { delete conv.flow; return welcome(s); }
+  if (BOOK_RE.test(text)) return startBooking(s);
+  if (PRICES_RE.test(text)) return showPrices(s);
+  if (OFFERS_RE.test(text)) return showOffers(s);
+  if (conv.flow && await onFlowText(s)) return;
+  return answerWithAi(s);
+}
+
+function welcome(s) {
+  const { conv, info, ctx, content, reply } = s;
+  conv.disclosed = true;
+  const hello = ctx.customerName ? `Hallo ${ctx.customerName}! 👋` : 'Hallo! 👋';
+  return reply(`${hello} Willkommen bei ${info.name}.\nIch bin ${ASSISTANT}, Ihr digitaler Assistent (KI).\n\nIch kann für Sie:\n• einen Termin buchen\n• Leistungen, Preise und Angebote zeigen\n• den Stand Ihres Fahrzeugs nennen\n• Fragen rund ums Auto und unsere Werkstatt beantworten${content.offer ? `\n\n🔧 Aktuell: ${cut(content.offer, 200)}` : ''}\n\nWie kann ich Ihnen weiterhelfen?`, MENU);
+}
+
+function onChoice(s, id) {
+  const [cmd, ...rest] = id.split(':'); const arg = rest.join(':');
+  const flow = s.conv.flow;
+  if (cmd === 'menu') { delete s.conv.flow; return s.reply('Gern. Was möchten Sie tun?', MENU); }
+  if (cmd === 'book') return startBooking(s);
+  if (cmd === 'prices') return showPrices(s);
+  if (cmd === 'offers') return showOffers(s);
+  if (cmd === 'status') return showStatus(s);
+  if (cmd === 'info') return showInfo(s);
+  if (cmd === 'team') return toTeam(s);
+  if (cmd === 'cancel') return cancelBooking(s);
+  if (cmd === 'svc') return startBooking(s, arg);
+  // Schritte der Buchung – ein alter Button ohne laufende Buchung startet sie neu
+  if (!flow) return startBooking(s);
+  if (cmd === 'day') { flow.date = arg; delete flow.time; return askTime(s, 0); }
+  if (cmd === 'more') return askTime(s, Number(arg) || 0);
+  if (cmd === 'time') { flow.time = arg; return nextStep(s); }
+  if (cmd === 'skip') { flow.plate = ''; return nextStep(s); }
+  if (cmd === 'change') { delete flow.date; delete flow.time; return askDay(s); }
+  if (cmd === 'confirm') return finishBooking(s);
+  return s.reply('Wie kann ich Ihnen weiterhelfen?', MENU);
+}
+
+// Freitext während einer Buchung; false = keine passende Eingabe, die KI antwortet
+async function onFlowText(s) {
+  const { conv, text, services } = s; const flow = conv.flow;
+  if (text.includes('?')) return false;
+  if (flow.step === 'service') {
+    const hit = services.find(x => String(x.name).toLowerCase() === text.toLowerCase());
+    if (!hit) return false;
+    await startBooking(s, hit.id); return true;
   }
-  const answer = clean(out.reply, 1200);
+  if (flow.step === 'time') {
+    const t = text.match(/^\s*(\d{1,2})(?:[:.](\d{2}))?\s*(uhr)?\s*$/i);
+    if (!t) return false;
+    flow.time = `${t[1].padStart(2, '0')}:${t[2] || '00'}`; await nextStep(s); return true;
+  }
+  if (flow.step === 'name') {
+    if (text.length < 2 || text.length > 60 || /\d{3,}/.test(text)) return false;
+    flow.name = clean(text, 80); await nextStep(s); return true;
+  }
+  if (flow.step === 'plate') {
+    if (/^(weiter|nein|keins?|überspringen|-)[\s.!]*$/i.test(text)) { flow.plate = ''; await nextStep(s); return true; }
+    if (text.length > 14 || !/\d/.test(text)) return false;
+    flow.plate = text.toUpperCase(); await nextStep(s); return true;
+  }
+  if (flow.step === 'confirm') {
+    if (/^\s*(ja|jap|passt|ok|okay|gerne?|bitte buchen|buchen)[\s.!👍]*$/iu.test(text)) { await finishBooking(s); return true; }
+    if (/^\s*(nein|nee)[\s.!]*$/i.test(text)) { await cancelBooking(s); return true; }
+  }
+  return false;
+}
+
+/* ---------- Termin buchen (geführt, ohne KI) ---------- */
+function startBooking(s, serviceId, note) {
+  const { conv, services, ctx, d } = s;
+  const flow = conv.flow = { name: ctx.customerName || '', ...(ctx.plate ? { plate: ctx.plate } : {}), ...(note ? { note } : (conv.flow && conv.flow.note ? { note: conv.flow.note } : {})), at: d.nowIso() };
+  if (serviceId) {
+    const x = services.find(y => String(y.id) === serviceId);
+    flow.serviceId = x ? x.id : ''; flow.serviceName = x ? x.name : 'Anderes Anliegen';
+    flow.minutes = (x && x.estimated_duration_minutes) || 30; flow.category = (x && x.category) || '';
+    return askDay(s);
+  }
+  if (!services.length) { flow.serviceName = ''; return askDay(s); }
+  flow.step = 'service';
+  return s.reply('Gern! Worum geht es bei Ihrem Termin?', { button: 'Leistung wählen', rows: [
+    ...services.slice(0, 9).map(x => ({ id: `svc:${x.id}`, title: cut(x.name, 24), description: [String(x.name).length > 24 ? x.name : '', price(x), duration(x)].filter(Boolean).join(' · ') })),
+    { id: 'svc:other', title: 'Anderes Anliegen', description: 'Wir besprechen es vor Ort' },
+  ] });
+}
+
+async function askDay(s) {
+  const { conv, d, code, info } = s;
+  const days = (await freeSlotsAhead(d, code, 12)).filter(x => x.times.length).slice(0, 10);
+  if (!days.length) { delete conv.flow; return s.reply(`Online ist gerade kein Termin frei.${info.phone ? ' Bitte rufen Sie uns an: ' + info.phone : ' Das Team meldet sich bei Ihnen.'}`); }
+  conv.flow.step = 'day';
+  return s.reply(`${conv.flow.serviceName ? conv.flow.serviceName + ' – ' : ''}an welchem Tag passt es Ihnen?`, { button: 'Tag wählen',
+    rows: days.map(x => ({ id: `day:${x.date}`, title: dayLabel(x.date), description: `${x.times.length} Uhrzeiten frei` })) });
+}
+
+async function askTime(s, offset) {
+  const { conv, d, code } = s;
+  const day = (await freeSlotsAhead(d, code, 21)).find(x => x.date === conv.flow.date);
+  if (!day || !day.times.length) return askDay(s);
+  conv.flow.step = 'time';
+  const rest = day.times.slice(offset >= day.times.length ? 0 : offset);
+  const page = rest.length > 10 ? rest.slice(0, 9) : rest;
+  const rows = page.map(t => ({ id: `time:${t}`, title: `${t} Uhr` }));
+  if (rest.length > 10) rows.push({ id: `more:${offset + 9}`, title: 'Weitere Uhrzeiten' });
+  return s.reply(`Welche Uhrzeit am ${dayLabel(day.date)}?`, { button: 'Uhrzeit wählen', rows });
+}
+
+async function nextStep(s) {
+  const { conv, d, code } = s; const flow = conv.flow;
+  if (!flow.date) return askDay(s);
+  const day = (await freeSlotsAhead(d, code, 21)).find(x => x.date === flow.date);
+  if (!day || !day.times.includes(flow.time)) { delete flow.time; return askTime(s, 0); }
+  if (!flow.name) { flow.step = 'name'; return s.reply('Auf welchen Namen darf ich den Termin eintragen?'); }
+  if (flow.plate === undefined) { flow.step = 'plate'; return s.reply('Wie lautet Ihr Kennzeichen?', { buttons: [['skip', 'Überspringen']] }); }
+  flow.step = 'confirm';
+  return s.reply(`Bitte kurz prüfen:\n\n${flow.serviceName ? '🔧 ' + flow.serviceName + '\n' : ''}📅 ${dayLabel(flow.date)}, ${flow.time} Uhr\n👤 ${flow.name}${flow.plate ? '\n🚗 ' + flow.plate : ''}\n\nSoll ich den Termin anfragen?`,
+    { buttons: [['confirm', 'Ja, anfragen'], ['change', 'Anderer Termin'], ['cancel', 'Abbrechen']] });
+}
+
+function cancelBooking(s) {
+  delete s.conv.flow;
+  return s.reply('Alles klar, ich habe nichts eingetragen. Kann ich sonst noch helfen?', MENU);
+}
+
+async function finishBooking(s) {
+  const { conv, d, code } = s; const flow = conv.flow;
+  if (!flow || !flow.date || !flow.time || !flow.name) return flow ? nextStep(s) : startBooking(s);
+  const day = (await freeSlotsAhead(d, code, 21)).find(x => x.date === flow.date);
+  if (!day || !day.times.includes(flow.time)) { delete flow.time; await s.reply('Diese Uhrzeit wurde gerade vergeben.'); return askTime(s, 0); }
+  delete conv.flow;
+  return createAppointment(s, { date: flow.date, time: flow.time, name: flow.name, plate: flow.plate, serviceId: flow.serviceId, serviceName: flow.serviceName, minutes: flow.minutes, category: flow.category, note: flow.note });
+}
+
+async function createAppointment(s, a) {
+  const { d, env, ws, code, from, conv, info, ctx } = s; const { db } = d;
+  const mine = (await db.list('Appointment', { workshop_code: code }, { limit: 3000 }).catch(() => []))
+    .filter(x => x.phone === '+' + from && x.status === 'offen' && x.appointment_date >= d.berlinToday());
+  if (mine.length >= MAX_OPEN_REQUESTS) {
+    await handoff(d, env, code, info, from, conv, 'Mehrere offene Terminanfragen – bitte persönlich abstimmen');
+    return s.reply(`Sie haben bereits ${mine.length} offene Terminanfragen. Das Team von ${info.name} stimmt weitere Termine direkt mit Ihnen ab.`);
+  }
+  const type = a.category === 'reifen' ? 'reifenwechsel' : a.category === 'inspektion' ? 'inspektion' : 'sonstiges';
+  const appt = await db.create('Appointment', {
+    workshop_code: code, owner_user_id: ws.owner_user_id || undefined, customer_id: ctx.customerId || undefined,
+    customer_name: a.name, phone: '+' + from, email: ctx.email || '', license_plate: a.plate || ctx.plate || '', vehicle_brand: ctx.brand || '', vehicle_model: ctx.model || '',
+    appointment_type: type, service_id: a.serviceId || undefined, service_name: a.serviceName || undefined,
+    appointment_date: a.date, time_slot: a.time, status: 'offen', estimated_duration: a.minutes || 30,
+    notification_channel: 'whatsapp', notification_sent: true, notes: `Über WhatsApp angefragt${a.note ? ': ' + clean(a.note, 300) : ''}`,
+  });
+  d.invalidate('Appointment');
+  if (info.email) await d.sendMail(env, db, { to: info.email, code, statusText: 'WhatsApp-Terminanfrage',
+    subject: `Neue WhatsApp-Terminanfrage: ${a.name} · ${d.fmtDate(a.date)} ${a.time}`,
+    html: d.mailHtml({ title: 'Neue Terminanfrage per WhatsApp', intro: `${esc(a.name)} hat per WhatsApp einen Termin angefragt. Bitte im Dashboard bestätigen.`,
+      rows: [['Datum', dayLabel(a.date)], ['Uhrzeit', a.time + ' Uhr'], ['Anliegen', a.serviceName || clean(a.note, 200) || '–'], ['Kennzeichen', a.plate || '–'], ['WhatsApp', '+' + from]],
+      button: { label: 'Termine öffnen', href: `${d.DASHBOARD_URL}/appointments` }, footer: 'Diese Nachricht kommt automatisch aus AutoLeitwerk.' }) }).catch(() => {});
+  return s.reply(`Danke, ${a.name}! ✅ Ihre Terminanfrage für ${dayLabel(a.date)}, ${a.time} Uhr ist eingetragen. ${info.name} bestätigt sie kurzfristig. (Ref. ${String(appt.id || '').slice(-6).toUpperCase()})`, { buttons: [['menu', 'Zum Menü']] });
+}
+
+/* ---------- Infos, Preise, Angebote ---------- */
+function showPrices(s) {
+  const { services, info } = s;
+  if (!services.length) return s.reply(`Eine Preisliste ist noch nicht hinterlegt. ${info.name} nennt Ihnen die Kosten gern persönlich.`, { buttons: [['book', 'Termin buchen'], ['team', 'Team fragen']] });
+  return s.reply(`Unsere Leistungen:\n\n${services.slice(0, 12).map(x => `• ${x.name}${price(x) ? ' – ' + price(x) : ''}`).join('\n')}\n\nAlle Preise sind unverbindliche Richtwerte.`, { buttons: [['book', 'Termin buchen'], ['offers', 'Angebote'], ['menu', 'Menü']] });
+}
+
+// Passende vorhandene Leistung zur Jahreszeit (keine erfundenen Rabatte)
+function seasonal(s) {
+  const month = Number(s.d.berlinToday().slice(5, 7));
+  const [match, line] = [10, 11].includes(month) ? [/reifen/i, 'Zeit für den Wechsel auf Winterreifen.']
+    : [3, 4].includes(month) ? [/reifen/i, 'Zeit für den Wechsel auf Sommerreifen.']
+    : [5, 6, 7, 8].includes(month) ? [/klima/i, 'Damit die Klimaanlage im Sommer kühlt.']
+    : [/inspektion|diagnose|batterie/i, 'Gut vorbereitet durch die kalte Jahreszeit.'];
+  const x = s.services.find(y => match.test(`${y.name} ${y.category || ''}`));
+  return x ? { x, line } : null;
+}
+
+function showOffers(s) {
+  const { content } = s; const tip = seasonal(s);
+  const parts = [];
+  if (content.offer) parts.push(`🔥 Aktuelles Angebot:\n${content.offer}`);
+  if (tip) parts.push(`💡 Tipp zur Saison: ${tip.line}\n${tip.x.name}${price(tip.x) ? ' ' + price(tip.x) : ''}`);
+  if (!parts.length) parts.push('Gerade gibt es keine besondere Aktion. Gern zeige ich Ihnen unsere Leistungen.');
+  return s.reply(parts.join('\n\n'), { buttons: [tip ? [`svc:${tip.x.id}`, 'Termin sichern'] : ['book', 'Termin buchen'], ['prices', 'Alle Leistungen'], ['menu', 'Menü']] });
+}
+
+function showStatus(s) {
+  const { ctx, info } = s;
+  if (!ctx.orders.length) return s.reply(`Zu Ihrer Nummer finde ich gerade keinen offenen Auftrag bei ${info.name}.`, { buttons: [['book', 'Termin buchen'], ['team', 'Team fragen']] });
+  return s.reply(`Der aktuelle Stand:\n\n${ctx.orders.map(o => `🚗 ${[o.plate, o.car].filter(Boolean).join(' · ') || 'Ihr Fahrzeug'}\n${o.status}${o.ready ? ', voraussichtlich fertig ' + o.ready : ''}`).join('\n\n')}`, { buttons: [['team', 'Rückfrage ans Team'], ['menu', 'Menü']] });
+}
+
+function showInfo(s) {
+  const { info, content } = s;
+  const lines = [info.address ? `📍 ${info.address}` : '', info.phone ? `📞 ${info.phone}` : '', info.email ? `✉️ ${info.email}` : '', content.hours ? `🕒 ${content.hours}` : ''].filter(Boolean);
+  return s.reply(`${info.name}\n${lines.join('\n') || 'Die Kontaktdaten nennt Ihnen das Team gern.'}`, { buttons: [['book', 'Termin buchen'], ['menu', 'Menü']] });
+}
+
+async function toTeam(s) {
+  const { d, env, code, info, from, conv } = s;
+  delete conv.flow;
+  await handoff(d, env, code, info, from, conv, 'Kunde möchte einen Mitarbeiter sprechen');
+  return s.reply(`Gern. Ich habe das Team von ${info.name} informiert, es meldet sich bei Ihnen. Schreiben Sie mir ruhig schon, worum es geht.${info.phone ? '\nEilig? 📞 ' + info.phone : ''}`);
+}
+
+/* ---------- Freie Fragen (KI) ---------- */
+async function askAi(d, env, messages) {
+  for (const model of [TEXT_MODEL, ALEX_MODEL]) {
+    try {
+      const r = await runAi(env, model, { messages, max_tokens: model === TEXT_MODEL ? 500 : 2000, temperature: 0.2 });
+      const raw = typeof r === 'string' ? r : (r && (r.response || (r.choices && r.choices[0] && ((r.choices[0].message && r.choices[0].message.content) || r.choices[0].text)))) || '';
+      const text = typeof raw === 'string' ? raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim() : raw;
+      const out = parseJsonLoose(text);
+      if (out && typeof out.reply === 'string' && out.reply.trim()) return out;
+      // Antwort ohne JSON: als reine Textantwort verwenden (löst nie eine Aktion aus)
+      if (typeof text === 'string' && text && !/[{}]/.test(text)) return { reply: text, action: 'none' };
+      console.log('wa_ai_unreadable', model, String(typeof text === 'string' ? text : JSON.stringify(text)).slice(0, 200));
+    } catch (e) { console.log('wa_ai_error', model, String((e && e.extra && e.extra.message) || e).slice(0, 200)); }
+  }
+  return null;
+}
+
+async function answerWithAi(s) {
+  const { d, env, code, from, conv, info, ctx, reply, services, content } = s;
+  const slots = await freeSlotsAhead(d, code, 6);
+  const out = await askAi(d, env, buildPrompt(info, ctx, slots, conv, d, services, content));
+  if (!out) {
+    if (d.logError) d.logError('wa_ai', new Error(`KI ohne Antwort (${code})`));
+    await handoff(d, env, code, info, from, conv, 'Die KI konnte gerade nicht antworten');
+    return reply(`Das konnte ich gerade nicht beantworten. Ich habe Ihre Nachricht an das Team von ${info.name} weitergegeben. Hier können Sie direkt weitermachen:`, MENU);
+  }
+  const answer = clean(out.reply, 1000);
   if (out.action === 'book') {
     const date = String(out.date || ''), time = String(out.time || '').slice(0, 5);
-    const day = slots.find(s => s.date === date);
+    const day = slots.find(x => x.date === date);
     if (!day || !day.times.includes(time)) {
-      const alt = slots.filter(s => s.times.length).slice(0, 3).map(s => `${dayLabel(s.date)}: ${s.times.slice(0, 3).join(', ')}`).join('\n');
-      return reply(`Dieser Termin ist leider nicht frei. Frei wären zum Beispiel:\n${alt || '– gerade keine Online-Termine, bitte rufen Sie uns an.'}`);
+      const alt = slots.filter(x => x.times.length).slice(0, 3).map(x => `${dayLabel(x.date)}: ${x.times.slice(0, 3).join(', ')}`).join('\n');
+      return reply(`Dieser Termin ist leider nicht frei. Frei wären zum Beispiel:\n${alt || '– gerade keine Online-Termine, bitte rufen Sie uns an.'}`, { buttons: [['book', 'Termin wählen']] });
     }
-    const name = clean(out.name, 80) || conv.name || ctx.customerName || '';
-    if (name.length < 2) return reply('Gern! Auf welchen Namen darf ich den Termin eintragen?');
-    const appt = await db.create('Appointment', {
-      workshop_code: code, owner_user_id: ws.owner_user_id || undefined, customer_id: ctx.customerId || undefined,
-      customer_name: name, phone: '+' + from, email: ctx.email || '', license_plate: ctx.plate || '', vehicle_brand: ctx.brand || '', vehicle_model: ctx.model || '',
-      appointment_type: 'sonstiges', appointment_date: date, time_slot: time, status: 'offen', estimated_duration: 30,
-      notification_channel: 'whatsapp', notification_sent: true, notes: `Über WhatsApp angefragt${out.anliegen ? ': ' + clean(out.anliegen, 300) : ''}`,
-    });
-    d.invalidate('Appointment');
-    if (info.email) await d.sendMail(env, db, { to: info.email, code, statusText: 'WhatsApp-Terminanfrage',
-      subject: `Neue WhatsApp-Terminanfrage: ${name} · ${d.fmtDate(date)} ${time}`,
-      html: d.mailHtml({ title: 'Neue Terminanfrage per WhatsApp', intro: `${esc(name)} hat per WhatsApp einen Termin angefragt. Bitte im Dashboard bestätigen.`,
-        rows: [['Datum', dayLabel(date)], ['Uhrzeit', time + ' Uhr'], ['Anliegen', clean(out.anliegen, 200) || '–'], ['WhatsApp', '+' + from]],
-        button: { label: 'Termine öffnen', href: `${d.DASHBOARD_URL}/appointments` }, footer: 'Diese Nachricht kommt automatisch aus AutoLeitwerk.' }) }).catch(() => {});
-    return reply(`Danke${name ? ', ' + name.split(' ')[0] : ''}! Ihre Terminanfrage für ${dayLabel(date)}, ${time} Uhr ist eingetragen. ${info.name} bestätigt sie kurzfristig. (Ref. ${String(appt.id || '').slice(-6).toUpperCase()})`);
+    const name = clean(out.name, 80) || ctx.customerName || '';
+    if (name.length < 2) {
+      conv.flow = { date, time, serviceName: '', note: clean(out.anliegen, 300), step: 'name', name: '', ...(ctx.plate ? { plate: ctx.plate } : {}), at: d.nowIso() };
+      return reply('Gern! Auf welchen Namen darf ich den Termin eintragen?');
+    }
+    delete conv.flow;
+    return createAppointment(s, { date, time, name, note: clean(out.anliegen, 300) });
   }
-  if (out.action === 'handoff') await handoff(d, env, code, info, from, conv, clean(out.reason || out.anliegen || 'Kunde braucht das Team', 200));
-  return reply(answer);
+  if (out.action === 'book_flow') {
+    const wanted = String(out.service || '').toLowerCase();
+    const hit = wanted && services.find(x => String(x.name).toLowerCase() === wanted);
+    await reply(answer);
+    return startBooking(s, hit ? hit.id : undefined, clean(out.anliegen, 300));
+  }
+  if (out.action === 'handoff') { await handoff(d, env, code, info, from, conv, clean(out.reason || out.anliegen || 'Kunde braucht das Team', 200)); return reply(answer); }
+  // Nach jeder Antwort ein nächster Schritt zum Antippen; läuft eine Buchung, bleibt sie bestehen
+  return reply(answer, conv.flow ? { buttons: [['change', 'Weiter buchen'], ['cancel', 'Abbrechen']] } : { buttons: [['book', 'Termin buchen'], ['menu', 'Menü']] });
 }
 
 async function handoff(d, env, code, info, from, conv, reason) {
@@ -263,27 +532,38 @@ async function freeSlotsAhead(d, code, workdays) {
   });
 }
 
-function buildPrompt(info, ctx, slots, conv, d) {
-  const services = (ctx.services || []);
+function buildPrompt(info, ctx, slots, conv, d, services, content) {
   const facts = [
     `Werkstatt: ${info.name}${info.address ? ', ' + info.address : ''}${info.phone ? ', Telefon ' + info.phone : ''}`,
+    ...(content.hours ? [`Öffnungszeiten: ${content.hours}`] : []),
+    ...(content.offer ? [`Aktuelles Angebot: ${content.offer}`] : []),
     `Heute: ${dayLabel(d.berlinToday())}`,
     ...(ctx.customerName ? [`Kunde: ${ctx.customerName}`] : ['Kunde: unbekannt (Name erfragen, bevor ein Termin eingetragen wird)']),
     ctx.orders.length ? `Offene Aufträge dieses Kunden:\n${ctx.orders.map(o => `- ${o.plate} ${o.car}: ${o.status}${o.ready ? ', voraussichtlich fertig ' + o.ready : ''}`).join('\n')}` : 'Offene Aufträge dieses Kunden: keine',
     `Freie Termine (nur diese anbieten):\n${slots.map(s => `- ${s.date} (${dayLabel(s.date)}): ${s.times.join(', ') || 'ausgebucht'}`).join('\n')}`,
-    ...(services.length ? [`Leistungen: ${services.join('; ')}`] : []),
+    ...(services.length ? [`Leistungen: ${services.slice(0, 25).map(x => `${x.name}${price(x) ? ' ' + price(x) : ''}${duration(x) ? ' (' + duration(x) + ')' : ''}`).join('; ')}`] : []),
   ].join('\n');
-  const system = `Du bist der WhatsApp-Assistent der Kfz-Werkstatt "${info.name}". Du hilfst nur bei Anliegen rund um diese Werkstatt: Termine, Stand des eigenen Auftrags, Leistungen, Öffnungs-/Kontaktinfos, erste Einordnung von Auto-Problemen mit Empfehlung zur Prüfung in der Werkstatt.
+  const system = `Du bist ${ASSISTANT}, der digitale Assistent der Kfz-Werkstatt "${info.name}" auf WhatsApp. Du berätst wie ein guter Serviceberater: freundlich, konkret, lösungsorientiert. Du hilfst nur bei Anliegen rund um diese Werkstatt und rund ums Auto: Termine, Stand des eigenen Auftrags, Leistungen, Preise, Angebote, Öffnungs-/Kontaktinfos, erste Einordnung von Auto-Problemen mit Empfehlung zur Prüfung in der Werkstatt.
 Regeln:
-- Kurz und freundlich (höchstens 3 Sätze), per Sie, in der Sprache des Kunden. Keine Emojis außer gelegentlich 👍.
-- Erfinde nichts: keine Preise, Zeiten, Diagnosen oder Zusagen, die nicht in den FAKTEN stehen. Preise immer unverbindlich ("ab"). Keine Ferndiagnose – biete eine Prüfung vor Ort an.
+- Beantworte zuerst die Frage selbst, kurz (höchstens 4 Sätze), per Sie, in der Sprache des Kunden. Höchstens ein Emoji. Stelle dich nicht erneut vor.
+- Schließe mit einem sinnvollen nächsten Schritt, meist dem Angebot eines Termins. Passt eine Leistung oder das aktuelle Angebot zum Anliegen, weise einmal darauf hin, ohne zu drängen.
+- Erfinde nichts: keine Preise, Rabatte, Zeiten, Diagnosen oder Zusagen, die nicht in den FAKTEN stehen. Preise immer unverbindlich ("ab"). Keine Ferndiagnose – biete eine Prüfung vor Ort an. Bei Sicherheitsrisiken (Bremsen, Lenkung, rote Warnleuchte, Überhitzung) rate, nicht weiterzufahren.
 - Themen ohne Bezug zur Werkstatt höflich ablehnen.
-- action "handoff", wenn: Beschwerde, Unfall/Versicherung, Rechnung/Zahlung, Kunde will einen Menschen, Freigabe von Zusatzkosten, oder du dir unsicher bist. Sage dann, dass das Team sich meldet.
-- action "book" NUR, wenn der Kunde ein Datum UND eine Uhrzeit aus den freien Terminen ausdrücklich bestätigt hat und sein Name bekannt ist. Vorher Termin vorschlagen und nachfragen.
-- Antworte ausschließlich mit JSON: {"reply":"…","action":"none|handoff|book","date":"YYYY-MM-DD","time":"HH:MM","anliegen":"…","name":"…","reason":"…"}
+- action "book_flow", wenn der Kunde einen Termin möchte, aber Datum oder Uhrzeit noch fehlen. Er bekommt dann eine Auswahl zum Antippen; "reply" ist nur ein kurzer Einleitungssatz. "service" = exakter Name einer Leistung, falls erkennbar.
+- action "book" NUR, wenn der Kunde ein Datum UND eine Uhrzeit aus den freien Terminen ausdrücklich genannt oder bestätigt hat.
+- action "handoff", wenn: Beschwerde, Unfall/Versicherung, Rechnung/Zahlung, Kunde will einen Menschen, Freigabe von Zusatzkosten, oder die FAKTEN reichen für eine wichtige Antwort nicht. Sage dann, dass das Team sich meldet. Eine Begrüßung oder allgemeine Frage ist KEIN handoff.
+- Antworte ausschließlich mit JSON: {"reply":"…","action":"none|book_flow|book|handoff","service":"…","date":"YYYY-MM-DD","time":"HH:MM","anliegen":"…","name":"…","reason":"…"}
 FAKTEN:
 ${facts}`;
-  const hist = conv.msgs.slice(-12).map(x => ({ role: x.r === 'u' ? 'user' : 'assistant', content: x.r === 'u' ? x.t : JSON.stringify({ reply: x.t, action: 'none' }) }));
+  // Gleiche Rollen hintereinander zusammenfassen (manche Modelle verlangen Abwechslung)
+  const hist = [];
+  for (const x of conv.msgs.slice(-12)) {
+    const role = x.r === 'u' ? 'user' : 'assistant';
+    const content = x.r === 'u' ? x.t : JSON.stringify({ reply: x.t, action: 'none' });
+    const prev = hist[hist.length - 1];
+    if (prev && prev.role === role) prev.content += '\n' + content; else hist.push({ role, content });
+  }
+  while (hist.length && hist[0].role === 'assistant') hist.shift();
   return [{ role: 'system', content: system }, ...hist];
 }
 
@@ -389,7 +669,17 @@ export async function waFunction(name, body, user, code, d) {
   const ws = (await d.db.list('Workshop', { code }, { limit: 1 }).catch(() => []))[0];
   const enabled = !!ws && d.parseModules(ws).whatsapp === true;
   const cfg = await waConfigOf(env, code);
-  if (name === 'waStatus') return { ok: true, workshop_code: code, enabled, connected: !!cfg, display_phone: cfg ? cfg.display_phone : '', ready: enabled && !!cfg && !!env.WA_TOKEN && !!env.WA_APP_SECRET };
+  if (name === 'waStatus') {
+    let content = (await kvJson(env, contentKey(code))) || {};
+    // Die Werkstatt pflegt selbst, was der Assistent als Angebot und Öffnungszeiten nennt
+    if (body.action === 'save') {
+      if (!env.PHOTOS) throw new HttpError(503, 'not_available');
+      const block = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, max);
+      content = { offer: block(body.offer, 500), hours: block(body.hours, 200), updated_at: d.nowIso() };
+      await kvPut(env, contentKey(code), content);
+    }
+    return { ok: true, workshop_code: code, enabled, connected: !!cfg, display_phone: cfg ? cfg.display_phone : '', ready: enabled && !!cfg && !!env.WA_TOKEN && !!env.WA_APP_SECRET, offer: content.offer || '', hours: content.hours || '' };
+  }
   if (name === 'waReminder') {
     const kind = DEFAULT_TEMPLATES[body.kind] ? body.kind : null;
     if (!kind) throw new HttpError(400, 'params');
