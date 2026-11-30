@@ -1712,7 +1712,8 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
     return { response: '{"reply":"Gern, wie kann ich helfen?","action":"none"}' };
   } };
   await hook(msg('Was ist der Stand bei meinem Auto?'));
-  assert.match(texts().at(-1), /in Reparatur/);
+  assert.match(texts().at(-1), /in Reparatur/); assert.match(texts().at(-1), /^Hallo! Hier antwortet der digitale Assistent \(KI\)/, 'KI wird offengelegt');
+  await hook(msg('Danke')); assert.ok(!/digitale Assistent/.test(texts().at(-1)), 'nur beim ersten Mal');
   assert.match(prompts.at(-1), /AB-WA-1/); assert.ok(!prompts.at(-1).includes('XX-FREMD-9'), 'fremde Werkstatt bleibt draußen');
   assert.match(prompts.at(-1), /Freie Termine/); assert.match(prompts.at(-1), /Inspektion/, 'Leistungen im Wissen');
   // Unbekannte Nummer sieht keinen Auftrag

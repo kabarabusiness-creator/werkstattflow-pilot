@@ -125,8 +125,12 @@ async function handleMessage(d, env, pn, m, profileName) {
   markRead(env, pn, m.id);
   const conv = (await kvJson(env, convKey(code, from))) || { msgs: [] };
   const save = () => { conv.msgs = conv.msgs.slice(-MAX_HISTORY); return kvPut(env, convKey(code, from), conv, CONV_TTL); };
-  const reply = async text => { conv.msgs.push({ r: 'a', t: text, at: d.nowIso() }); await save(); await sendText(env, pn, from, text); };
   const info = await d.workshopInfo(db, code);
+  // Beim ersten Kontakt offenlegen, dass hier eine KI antwortet
+  const reply = async text => {
+    if (!conv.disclosed) { text = `Hallo! Hier antwortet der digitale Assistent (KI) von ${info.name}. ${text}`; conv.disclosed = true; }
+    conv.msgs.push({ r: 'a', t: text, at: d.nowIso() }); await save(); await sendText(env, pn, from, text);
+  };
   const text = clean(messageText(m), 1000);
   if (!text) {
     conv.msgs.push({ r: 'u', t: `[${m.type || 'Anhang'}]`, at: d.nowIso() });
@@ -286,7 +290,7 @@ export async function waFunction(name, body, user, code, d) {
   const ws = (await d.db.list('Workshop', { code }, { limit: 1 }).catch(() => []))[0];
   const enabled = !!ws && d.parseModules(ws).whatsapp === true;
   const cfg = await waConfigOf(env, code);
-  if (name === 'waStatus') return { ok: true, enabled, connected: !!cfg, display_phone: cfg ? cfg.display_phone : '', ready: enabled && !!cfg && !!env.WA_TOKEN && !!env.WA_APP_SECRET };
+  if (name === 'waStatus') return { ok: true, workshop_code: code, enabled, connected: !!cfg, display_phone: cfg ? cfg.display_phone : '', ready: enabled && !!cfg && !!env.WA_TOKEN && !!env.WA_APP_SECRET };
   if (name === 'waReminder') {
     const kind = DEFAULT_TEMPLATES[body.kind] ? body.kind : null;
     if (!kind) throw new HttpError(400, 'params');
