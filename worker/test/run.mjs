@@ -1903,6 +1903,7 @@ await t('Belege per WhatsApp: nur verbundene Nummern, Tarif, Foto/PDF, Doppelung
   globalThis.fetch = async (u, i) => {
     const s = String(u && u.url || u);
     if (/graph\.facebook\.com.*\/messages$/.test(s)) { const b = JSON.parse(i.body); if (b.type) sent.push(b); return Response.json({ messages: [{ id: 'x' }] }); }
+    if (/graph\.facebook\.com.*MEDIA/.test(s) && (i.method || 'GET') !== 'GET') return Response.json({ error: { message: 'Unsupported post request' } }, { status: 400 });
     if (/graph\.facebook\.com.*MEDIA/.test(s)) return Response.json({ url: 'https://lookaside.fbsbx.com/m', mime_type: file.type, file_size: file.bytes.length });
     if (s === 'https://lookaside.fbsbx.com/m') return new Response(file.bytes);
     return realFetch(u, i);

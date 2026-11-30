@@ -115,7 +115,7 @@ async function activate(d, env, from, token, say) {
 }
 
 async function download(env, mediaId) {
-  const meta = await graph(env, encodeURIComponent(mediaId));
+  const meta = await graph(env, encodeURIComponent(mediaId), undefined, { method: 'GET' });
   if (Number(meta.file_size) > MAX_BYTES) return { tooBig: true };
   const url = new URL(meta.url);
   if (url.protocol !== 'https:' || !/(^|\.)(fbsbx\.com|facebook\.com|fbcdn\.net|whatsapp\.net)$/.test(url.hostname)) throw new Error('media_host');
