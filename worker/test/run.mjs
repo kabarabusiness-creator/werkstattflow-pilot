@@ -1910,6 +1910,11 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
     await hook(msg('Mein Auto macht seit Montag komische Geräusche beim Bremsen, was kann das sein?', Q));
     await hook(msg('Danke, bis morgen', Q));
     assert.equal(prompts.length, pq + 2); }
+  // Hängt oder scheitert die Verarbeitung, kommt trotzdem eine Nachricht
+  { const keepAi = E.AI; env.AI = E.AI = { run: () => new Promise(() => {}) }; env.WA_DEADLINE_MS = E.WA_DEADLINE_MS = '60';
+    const n = texts().length; await hook(msg('Erzählt mir etwas über Zahnriemen?', '491708880088'));
+    assert.equal(texts().length, n + 1); assert.match(texts().at(-1), /noch einmal/);
+    env.AI = E.AI = keepAi; delete env.WA_DEADLINE_MS; delete E.WA_DEADLINE_MS; }
   // STOP → abgemeldet, Einwilligung entfernt
   await hook(msg('STOP'));
   assert.match(texts().at(-1), /keine Erinnerungen mehr/); assert.equal(db.Customer.find(x => x.id === 'cwa1').marketing_consent, false);

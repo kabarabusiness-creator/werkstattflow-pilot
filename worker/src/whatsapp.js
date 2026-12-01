@@ -138,8 +138,19 @@ async function processPayload(d, env, payload) {
       if (!pn || !Array.isArray(v.messages)) continue; // Zustellstatus u. Ä. ignorieren
       const names = new Map((v.contacts || []).map(c => [c.wa_id, c.profile && c.profile.name]));
       const platform = !!receiptNumber(env) && String(v.metadata.display_phone_number || '').replace(/\D/g, '') === receiptNumber(env);
-      for (const m of v.messages) await handleMessage(d, env, pn, m, names.get(m.from) || '', platform);
+      for (const m of v.messages) await answerSafely(d, env, pn, m, names.get(m.from) || '', platform);
     }
+  }
+}
+
+// Nie stumm bleiben: Bricht die Verarbeitung ab oder dauert sie zu lange (Cloudflare beendet sie nach ~30 s), bekommt der Kunde trotzdem eine Nachricht
+async function answerSafely(d, env, pn, m, profileName, platform) {
+  const state = {};
+  try { await withTimeout(handleMessage(d, env, pn, m, profileName, platform, state), Number(env.WA_DEADLINE_MS) || DEADLINE_MS); }
+  catch (e) {
+    console.log('wa_failed', String((e && e.stack) || e).slice(0, 600));
+    if (d.logError) d.logError('wa_message', e);
+    if (state.active && !state.answered) await sendText(env, pn, String(m.from), 'Entschuldigung, das hat gerade nicht geklappt. Bitte schreiben Sie mir Ihre Nachricht in einer Minute noch einmal.').catch(() => {});
   }
 }
 
@@ -157,7 +168,8 @@ function messageChoice(m) {
 
 const ASSISTANT = 'Alex';
 const FLOW_TTL_MS = 3600_000;
-const AI_TIMEOUT_MS = 9000; // Meta-Hintergrundarbeit endet nach ~30 s – lieber früh auf das zweite Modell wechseln
+const DEADLINE_MS = 25_000;
+const AI_TIMEOUT_MS = 8000; // Meta-Hintergrundarbeit endet nach ~30 s – lieber früh auf das zweite Modell wechseln
 const HORIZON = 45; // so viele Werktage im Voraus sind per WhatsApp buchbar
 const MAX_OPEN_REQUESTS = 3;
 const GREETING_RE = /^\s*(hallo+|hi|hey|huhu|moin( moin)?|servus|grü(ß|ss) (gott|dich)|guten (morgen|tag|abend)|men(ü|ue|u)|start)([ ,]+(zusammen|alex|team))?[\s!.,👋🙂😊]*$/iu;
@@ -224,7 +236,7 @@ async function saveConv(env, code, from, conv) {
   await kvPut(env, convKey(code, from), conv, CONV_TTL);
 }
 
-async function handleMessage(d, env, pn, m, profileName, platform) {
+async function handleMessage(d, env, pn, m, profileName, platform, state) {
   const { db } = d;
   if (!m || !m.id || !/^\d{8,15}$/.test(String(m.from || ''))) return;
   // Meta stellt manchmal doppelt zu → jede Nachricht nur einmal beantworten
@@ -240,6 +252,7 @@ async function handleMessage(d, env, pn, m, profileName, platform) {
   if (!on(ws)) ws = (await db.list('Workshop', { code }, { limit: 1 }).catch(() => []))[0]; // gerade erst freigeschaltet?
   if (st.maintenance || !on(ws)) return;
   const from = String(m.from);
+  state.active = true;
   markRead(env, pn, m.id);
   const conv = (await loadConv(env, code, from)) || { msgs: [] };
   if (conv.flow && Date.now() - new Date(conv.flow.at).getTime() > FLOW_TTL_MS) delete conv.flow;
@@ -251,6 +264,7 @@ async function handleMessage(d, env, pn, m, profileName, platform) {
     if (!conv.disclosed) { text = `Hallo! Ich bin ${ASSISTANT}, der digitale Assistent (KI) von ${info.name}.\n\n${text}`; conv.disclosed = true; }
     conv.msgs.push({ r: 'a', t: text, at: d.nowIso() }); await save();
     await sendReply(env, pn, from, text, ui);
+    state.answered = true;
   };
   const text = clean(messageText(m), 1000);
   if (!text) {
