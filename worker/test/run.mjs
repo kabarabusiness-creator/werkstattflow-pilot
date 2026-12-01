@@ -1910,6 +1910,12 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
     await hook(msg('Mein Auto macht seit Montag komische Geräusche beim Bremsen, was kann das sein?', Q));
     await hook(msg('Danke, bis morgen', Q));
     assert.equal(prompts.length, pq + 2); }
+  // Uhrzeit ohne Zusammenhang: darauf eingehen
+  { const n = texts().length; await hook(msg('12,30', '491708880099'));
+    assert.match(texts()[n], /Um 12:30 Uhr vergeben wir keine Termine/); assert.match(texts().at(-1), /Worum geht es/); }
+  // Langsames erstes Modell: das zweite springt ein
+  { const keepAi = E.AI; env.AI = E.AI = { run: m => m.includes('llama') ? new Promise(() => {}) : Promise.resolve({ response: '{"reply":"Vom Ersatzmodell","action":"none"}' }) };
+    await hook(msg('Erzählt mir etwas über Zündkerzen?', '491708880098')); assert.match(texts().at(-1), /Vom Ersatzmodell/); env.AI = E.AI = keepAi; }
   // Hängt oder scheitert die Verarbeitung, kommt trotzdem eine Nachricht
   { const keepAi = E.AI; env.AI = E.AI = { run: () => new Promise(() => {}) }; env.WA_DEADLINE_MS = E.WA_DEADLINE_MS = '60';
     const n = texts().length; await hook(msg('Erzählt mir etwas über Zahnriemen?', '491708880088'));

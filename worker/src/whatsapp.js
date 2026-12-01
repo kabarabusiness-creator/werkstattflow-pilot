@@ -169,7 +169,8 @@ function messageChoice(m) {
 const ASSISTANT = 'Alex';
 const FLOW_TTL_MS = 3600_000;
 const DEADLINE_MS = 25_000;
-const AI_TIMEOUT_MS = 8000; // Meta-Hintergrundarbeit endet nach ~30 s – lieber früh auf das zweite Modell wechseln
+const AI_TIMEOUT_MS = 15_000; // je Modell; die gesamte Verarbeitung muss vor DEADLINE_MS fertig sein
+const AI_HEDGE_MS = 4000;
 const HORIZON = 45; // so viele Werktage im Voraus sind per WhatsApp buchbar
 const MAX_OPEN_REQUESTS = 3;
 const GREETING_RE = /^\s*(hallo+|hi|hey|huhu|moin( moin)?|servus|grü(ß|ss) (gott|dich)|guten (morgen|tag|abend)|men(ü|ue|u)|start)([ ,]+(zusammen|alex|team))?[\s!.,👋🙂😊]*$/iu;
@@ -452,7 +453,15 @@ async function onWhen(s) {
   }
   const date = when.date || f.wantDate || f.date;
   if (next && !when.date) return offer(s, days, date || today, f.wantTime, '', true), true;
-  if (!date) { await (f.serviceName === undefined && services.length ? askService(s) : askDay(s)); return true; }
+  if (!date) {
+    // Auf die genannte Uhrzeit eingehen, bevor nach Leistung bzw. Tag gefragt wird
+    if (when.time) {
+      const ok = d.TIME_SLOTS.includes(when.time);
+      if (!ok) delete f.wantTime;
+      await s.reply(ok ? `${when.time} Uhr habe ich notiert.` : `Um ${when.time} Uhr vergeben wir keine Termine – online buchbar sind ${slotRanges(d.TIME_SLOTS)} Uhr.`);
+    }
+    await (f.serviceName === undefined && services.length ? askService(s) : askDay(s)); return true;
+  }
   f.wantDate = date; delete f.date; delete f.time; f.step = 'when';
   const hint = when.wrongWeekday ? `Kurzer Hinweis: Der ${date.slice(8)}.${date.slice(5, 7)}. ist ein ${['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'][dow(date)]}. ` : '';
   if (date < today) return offer(s, days, today, f.wantTime, 'Dieses Datum liegt in der Vergangenheit.'), true;
@@ -655,24 +664,34 @@ function looseReply(text) {
   const reply = m && m[1].replace(/\\n/g, '\n').replace(/\\(["\\/])/g, '$1').trim();
   return reply ? { reply, action: 'none' } : null;
 }
+// Antwortet das erste Modell nicht rasch, läuft das zweite parallel mit – die erste brauchbare Antwort gewinnt
 async function askAi(d, env, messages, fails = []) {
-  for (const model of [CHAT_MODEL, TEXT_MODEL]) {
+  const ask = async model => {
+    const name = model.split('/').pop(); const start = Date.now();
     try {
-      const r = await withTimeout(runAi(env, model, { messages, max_tokens: 450, temperature: 0.4 }), AI_TIMEOUT_MS);
+      const r = await withTimeout(runAi(env, model, { messages, max_tokens: 400, temperature: 0.4 }), AI_TIMEOUT_MS);
       const raw = typeof r === 'string' ? r : (r && (r.response || (r.choices && r.choices[0] && ((r.choices[0].message && r.choices[0].message.content) || r.choices[0].text)))) || '';
       const text = typeof raw === 'string' ? raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim() : raw;
       const out = parseJsonLoose(text);
+      console.log('wa_ai_time', name, Date.now() - start);
       if (out && typeof out.reply === 'string' && out.reply.trim()) return out;
       // Antwort ohne JSON: als reine Textantwort verwenden (löst nie eine Aktion aus)
       if (typeof text === 'string' && text && !/[{}]/.test(text)) return { reply: text, action: 'none' };
       const saved = looseReply(text); if (saved) return saved;
-      fails.push(`${model.split('/').pop()}: unlesbar`);
-      console.log('wa_ai_unreadable', model, String(typeof text === 'string' ? text : JSON.stringify(text)).slice(0, 200));
-    } catch (e) { fails.push(`${model.split('/').pop()}: ${String((e && e.extra && e.extra.message) || (e && e.message) || e).slice(0, 120)}`); console.log('wa_ai_error', model, String((e && e.extra && e.extra.message) || e).slice(0, 200)); }
-  }
-  return null;
+      console.log('wa_ai_unreadable', name, String(typeof text === 'string' ? text : JSON.stringify(text)).slice(0, 200));
+      throw new Error('unlesbar');
+    } catch (e) {
+      const why = String((e && e.extra && e.extra.message) || (e && e.message) || e).slice(0, 120);
+      fails.push(`${name}: ${why}`); console.log('wa_ai_error', name, Date.now() - start, why);
+      throw e;
+    }
+  };
+  const first = ask(CHAT_MODEL);
+  let timer;
+  const second = Promise.race([first.then(() => true, () => false), new Promise(ok => { timer = setTimeout(ok, AI_HEDGE_MS, false); })])
+    .then(done => { clearTimeout(timer); return done ? first : ask(TEXT_MODEL); });
+  return Promise.any([first, second]).catch(() => null);
 }
-
 async function answerWithAi(s) {
   const { d, env, code, from, conv, info, ctx, reply, services, content } = s;
   const slots = await freeSlotsAhead(d, code, 6);
