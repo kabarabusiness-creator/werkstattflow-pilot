@@ -15,6 +15,7 @@
 
 import { receiptMessage, receiptFunction, receiptNumber } from './wa_receipts.js';
 import { runAi, parseJsonLoose, withTimeout, TEXT_MODEL, CHAT_MODEL } from './ai.js';
+import { tryOrderFromAppointment } from './auto_order.js';
 import { parseWhen, findService, findCar, MONTH_NAME } from './wa_dates.js';
 
 export const WA_FUNCTIONS = new Set(['waStatus', 'waConfig', 'waActivate', 'waReminder', 'waBelege']);
@@ -608,7 +609,9 @@ async function createAppointment(s, a) {
     html: d.mailHtml({ title: 'Neue Terminanfrage per WhatsApp', intro: `${esc(a.name)} hat per WhatsApp einen Termin angefragt. Bitte im Dashboard bestätigen.`,
       rows: [['Datum', dayLabel(a.date)], ['Uhrzeit', a.time + ' Uhr'], ['Anliegen', a.serviceName || clean(a.note, 200) || '–'], ['Fahrzeug', esc(carLabel(a.car))], ['WhatsApp', '+' + from]],
       button: { label: 'Termine öffnen', href: `${d.DASHBOARD_URL}/appointments` }, footer: 'Diese Nachricht kommt automatisch aus AutoLeitwerk.' }) }).catch(() => {});
-  return s.reply(`Danke, ${a.name}! ✅ Ihre Terminanfrage für ${dayLabel(a.date)}, ${a.time} Uhr ist eingetragen. ${info.name} bestätigt sie kurzfristig. (Ref. ${String(appt.id || '').slice(-6).toUpperCase()})`, { buttons: [['menu', 'Zum Menü']] });
+  await s.reply(`Danke, ${a.name}! ✅ Ihre Terminanfrage für ${dayLabel(a.date)}, ${a.time} Uhr ist eingetragen. ${info.name} bestätigt sie kurzfristig. (Ref. ${String(appt.id || '').slice(-6).toUpperCase()})`, { buttons: [['menu', 'Zum Menü']] });
+  // Erst antworten, dann den Auftrag anlegen
+  await tryOrderFromAppointment(d, appt, 'über WhatsApp angefragt', clean(a.note, 300));
 }
 
 /* ---------- Infos, Preise, Angebote ---------- */
@@ -798,12 +801,17 @@ async function customerContext(d, code, from) {
   };
   ownVehicles.forEach(v => add(v, v.id));
   mine.forEach(o => add(o)); booked.forEach(a => add(a));
-  const open = mine.filter(o => o.status !== 'abgeschlossen').slice(0, 3);
+  // Automatisch aus einem Termin angelegt und noch nicht angenommen → Termin nennen
+  const planned = o => {
+    const a = o.status === 'fahrzeug_angenommen' && String(o.description || '').startsWith('GEPLANT') && appts.find(x => x.order_id === o.id);
+    return a ? (a.status === 'storniert' ? 'Termin abgesagt' : `Termin am ${dayLabel(a.appointment_date)} um ${a.time_slot} Uhr ${a.status === 'bestaetigt' ? 'bestätigt' : 'angefragt'}`) : '';
+  };
+  const open = mine.filter(o => o.status !== 'abgeschlossen' && planned(o) !== 'Termin abgesagt').slice(0, 3);
   const last = mine[0] || booked[0] || null;
   return {
     customerId: c ? c.id : null, customerName: (c && custName(c)) || (last && last.customer_name) || '',
     email: (c && c.email) || (last && last.email) || '', cars: cars.slice(0, 8),
-    orders: open.map(o => ({ plate: o.license_plate || '', car: [o.vehicle_brand, o.vehicle_model].filter(Boolean).join(' '), status: STATUS_DE[o.status] || o.status || '',
+    orders: open.map(o => ({ plate: o.license_plate === '—' ? '' : o.license_plate || '', car: [o.vehicle_brand, o.vehicle_model].filter(x => x && x !== '—').join(' '), status: planned(o) || STATUS_DE[o.status] || o.status || '',
       ready: o.estimated_completion_text || (o.planned_completion ? String(o.planned_completion).slice(0, 10) : '') })),
   };
 }

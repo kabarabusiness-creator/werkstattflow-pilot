@@ -1650,7 +1650,10 @@ await t('Online-Termin für Neukunden: nur freigeschaltet, freie Zeiten, Pflicht
   const a = db.Appointment.at(-1);
   assert.equal(a.workshop_code, 'AL-T1'); assert.equal(a.status, 'offen'); assert.equal(a.time_slot, '08:00'); assert.equal(a.appointment_date, date);
   assert.equal(a.service_id, 's1'); assert.equal(a.estimated_duration, 60); assert.equal(a.email, 'nina@example.com'); assert.equal(a.license_plate, 'AB-CD 12');
-  assert.equal(a.vehicle_brand, 'Skoda'); assert.equal(a.vehicle_model, 'Octavia Combi'); assert.match(a.notes, /Neukunde/); assert.match(a.notes, /Bremsen quietschen/); assert.equal(a.customer_token, undefined);
+  assert.equal(a.vehicle_brand, 'Skoda'); assert.equal(a.vehicle_model, 'Octavia Combi'); assert.match(a.notes, /Neukunde/); assert.match(a.notes, /Bremsen quietschen/);
+  { const o = db.Order.find(x => x.id === a.order_id); assert.ok(o, 'Auftrag aus Online-Buchung'); assert.equal(o.license_plate, 'AB-CD 12'); assert.equal(o.status, 'fahrzeug_angenommen'); assert.match(o.description, /online gebucht[\s\S]*Bremsen quietschen/); assert.equal(a.customer_token, o.customer_token); assert.ok(!ok.html.includes(o.customer_token), 'kein Portal-Schlüssel auf der Seite');
+    const items = (db.InvoiceItem || []).filter(x => x.order_id === o.id); assert.equal(items.length, db.Service.find(x => x.id === 's1').base_price != null ? 1 : 0);
+    assert.equal(db.Order.filter(x => x.workshop_code === 'AL-T1' && String(x.description || '').includes('online gebucht')).length, 1, 'abgelehnte Eingaben erzeugen keinen Auftrag'); }
   assert.equal(mails.length, m0 + 2); assert.deepEqual(mails.slice(-2).map(m => m.to[0]).sort(), ['a@b.de', 'nina@example.com']);
   // Gleiche Uhrzeit ist danach weg
   const again = await page('', { ...base, name: 'Zweiter Kunde' }, '10.0.0.3'); assert.equal(again.status, 400); assert.match(again.html, /nicht \(mehr\) frei/);
@@ -1778,6 +1781,9 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
   const ap = db.Appointment.at(-1);
   assert.equal(db.Appointment.length, a0 + 1); assert.equal(ap.workshop_code, 'AL-T1'); assert.equal(ap.phone, '+491715550001'); assert.equal(ap.status, 'offen'); assert.equal(ap.notification_channel, 'whatsapp'); assert.equal(ap.customer_id, 'cwa1');
   assert.match(texts().at(-1), /Terminanfrage für .* ist eingetragen/); assert.equal(mails.length, m0 + 1); assert.equal(mails.at(-1).to[0], 'a@b.de');
+  { const o = db.Order.find(x => x.id === ap.order_id); assert.ok(o, 'Auftrag automatisch angelegt'); assert.equal(o.workshop_code, 'AL-T1'); assert.equal(o.license_plate, 'AB-WA-1'); assert.equal(o.customer_name, ap.customer_name); assert.equal(o.customer_id, 'cwa1');
+    assert.match(o.order_number, /^\d{4}$/); assert.match(o.customer_token, /^wf-[a-f0-9]{20}$/); assert.match(o.description, /^GEPLANT: Termin am .* noch nicht angenommen/); assert.equal(db.Order.filter(x => x.customer_token === o.customer_token).length, 1);
+    await tap('status'); assert.match(texts().at(-1), /Termin am .* um .* Uhr angefragt/); }
   assert.equal(ap.license_plate, 'AB-WA-1'); assert.equal(ap.vehicle_brand, 'VW');
   // Übergabe an das Team → Mail mit Verlauf (höchstens einmal in 2 Stunden)
   await hook(msg('Ich will einen Mensch sprechen')); assert.equal(mails.length, m0 + 2); assert.match(mails.at(-1).subject, /braucht Ihr Team/);

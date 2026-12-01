@@ -5,6 +5,8 @@
 // Ablauf: Tag wählen → freie Uhrzeit + Kontaktdaten → Termin entsteht mit Status „offen“,
 // die Werkstatt bekommt eine Mail und bestätigt im Dashboard.
 
+import { tryOrderFromAppointment } from './auto_order.js';
+
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clean = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/;
@@ -150,6 +152,7 @@ export async function publicBookingPage(d, env, request, url) {
     notes: ['Online gebucht (Neukunde über Website)', v.msg && `Kunde: ${v.msg}`, `Einwilligung erteilt am ${d.nowIso()}`].filter(Boolean).join('\n'),
   });
   d.invalidate('Appointment');
+  await tryOrderFromAppointment(d, created, 'online gebucht', v.msg);
   const label = service ? service.name : (BOOKING_TYPES.find(([k]) => k === type) || [0, type])[1];
   const rows = [['Datum', dayLabel(date)], ['Uhrzeit', v.slot + ' Uhr'], ['Anliegen', label], ['Fahrzeug', [v.plate, v.vehicle].filter(Boolean).join(' · ') || '–']];
   const mails = [];
