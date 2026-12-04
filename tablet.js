@@ -218,7 +218,7 @@ function overlayPending(raw){
     if(i.action==='task_update'){
       const t = d.tasks.find(x=>x.id===p.task_id); if(!t) return;
       t.status = p.status; if(p.status==='erledigt') t.completed_date = i.at;
-      const o = ord(t.order_id); if(o && p.status!=='offen' && o.status==='fahrzeug_angenommen') o.status = 'reparatur_laeuft';
+      const o = ord(t.order_id); if(o && p.status!=='offen' && (o.status==='fahrzeug_angenommen' || o.status==='termin_geplant')) o.status = 'reparatur_laeuft';
     } else if(i.action==='worktime_start'){
       d.worktimes.push({ id:i.local_id, order_id:p.order_id||null, task_id:p.task_id||null, description:p.description||'', employee_name:i.emp, start_timestamp:i.at, end_timestamp:null, workshop_code:i.code });
     } else if(i.action==='worktime_stop'){
@@ -381,12 +381,12 @@ function saveTaskStatus(t){
   return tabletAction('task_update', { task_id:t.id, status:B44_TASK_STATUS[t.status]||'offen' });
 }
 const B44_STATUS_SEQUENCE = [
-  'fahrzeug_angenommen','diagnose_laeuft','kostenvoranschlag','freigabe_erforderlich',
+  'termin_geplant','fahrzeug_angenommen','diagnose_laeuft','kostenvoranschlag','freigabe_erforderlich',
   'ersatzteile_bestellt','warte_auf_ersatzteile','reparatur_laeuft','qualitaetspruefung',
   'abholbereit','abgeschlossen',
 ];
 const B44_STATUS_LABELS = {
-  fahrzeug_angenommen:'Angenommen', diagnose_laeuft:'Diagnose', kostenvoranschlag:'Kostenvoranschlag',
+  termin_geplant:'Termin geplant', fahrzeug_angenommen:'Angenommen', diagnose_laeuft:'Diagnose', kostenvoranschlag:'Kostenvoranschlag',
   freigabe_erforderlich:'Freigabe nötig', ersatzteile_bestellt:'Teile bestellt', warte_auf_ersatzteile:'Warte auf Teile',
   reparatur_laeuft:'Reparatur', qualitaetspruefung:'Qualitätsprüfung', abholbereit:'Abholbereit', abgeschlossen:'Abgeschlossen',
 };

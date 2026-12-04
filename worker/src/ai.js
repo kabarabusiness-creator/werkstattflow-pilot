@@ -32,7 +32,7 @@ const STOP = new Set(['der', 'die', 'das', 'und', 'oder', 'ist', 'sind', 'ein', 
 const tokens = s => norm(s).replace(/[^a-z0-9äöüß ]/g, ' ').split(' ').filter(w => w.length > 2 && !STOP.has(w));
 const DE_DAYS = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
 const STATUS_DE = {
-  fahrzeug_angenommen: 'Fahrzeug angenommen', diagnose_laeuft: 'Diagnose läuft', kostenvoranschlag: 'Kostenvoranschlag',
+  termin_geplant: 'Termin geplant', fahrzeug_angenommen: 'Fahrzeug angenommen', diagnose_laeuft: 'Diagnose läuft', kostenvoranschlag: 'Kostenvoranschlag',
   freigabe_erforderlich: 'Freigabe erforderlich', ersatzteile_bestellt: 'Ersatzteile bestellt', warte_auf_ersatzteile: 'Wartet auf Ersatzteile',
   reparatur_laeuft: 'Reparatur läuft', qualitaetspruefung: 'Qualitätsprüfung', abholbereit: 'Abholbereit', abgeschlossen: 'Abgeschlossen',
 };

@@ -25,7 +25,7 @@ const MAX_HISTORY = 20;
 const MAX_PER_RUN = 50;
 const HANDOFF_PAUSE_MS = 2 * 3600_000;
 const STATUS_DE = {
-  fahrzeug_angenommen: 'Fahrzeug angenommen', diagnose_laeuft: 'Diagnose läuft', kostenvoranschlag: 'Kostenvoranschlag wird erstellt',
+  termin_geplant: 'Termin geplant', fahrzeug_angenommen: 'Fahrzeug angenommen', diagnose_laeuft: 'Diagnose läuft', kostenvoranschlag: 'Kostenvoranschlag wird erstellt',
   freigabe_erforderlich: 'Ihre Freigabe wird benötigt', ersatzteile_bestellt: 'Ersatzteile bestellt', warte_auf_ersatzteile: 'Wartet auf Ersatzteile',
   reparatur_laeuft: 'Reparatur läuft', qualitaetspruefung: 'Qualitätsprüfung', abholbereit: 'Abholbereit', abgeschlossen: 'Abgeschlossen',
 };
@@ -803,7 +803,7 @@ async function customerContext(d, code, from) {
   mine.forEach(o => add(o)); booked.forEach(a => add(a));
   // Automatisch aus einem Termin angelegt und noch nicht angenommen → Termin nennen
   const planned = o => {
-    const a = o.status === 'fahrzeug_angenommen' && String(o.description || '').startsWith('GEPLANT') && appts.find(x => x.order_id === o.id);
+    const a = (o.status === 'termin_geplant' || (o.status === 'fahrzeug_angenommen' && String(o.description || '').startsWith('GEPLANT'))) && appts.find(x => x.order_id === o.id);
     return a ? (a.status === 'storniert' ? 'Termin abgesagt' : `Termin am ${dayLabel(a.appointment_date)} um ${a.time_slot} Uhr ${a.status === 'bestaetigt' ? 'bestätigt' : 'angefragt'}`) : '';
   };
   const open = mine.filter(o => o.status !== 'abgeschlossen' && planned(o) !== 'Termin abgesagt').slice(0, 3);

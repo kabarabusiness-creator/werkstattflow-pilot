@@ -28,7 +28,7 @@ const userCache = new Map();
 const cashLocks = new Map();
 function withCashLock(key, fn) { const prev = cashLocks.get(key) || Promise.resolve(); const p = prev.catch(() => {}).then(fn); cashLocks.set(key, p.catch(() => {})); return p; }
 const recCache = new Map();
-const OPEN_DONE = ['abholbereit', 'abgeschlossen'];
+const OPEN_DONE = ['termin_geplant', 'abholbereit', 'abgeschlossen'];
 const fmtDT = iso => { const d = new Date(iso); if (isNaN(d)) return ''; return new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(d).replace(',', ''); };
 const fmtD = iso => { const [y, m, d] = String(iso).slice(0, 10).split('-'); return d && m ? `${d}.${m}.` : ''; };
 const euro = n => Number(n || 0).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });

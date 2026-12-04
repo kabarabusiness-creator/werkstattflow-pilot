@@ -239,6 +239,7 @@ const PORTAL_URL = API_BASE + '/portalApi';
 const LOGO_SRC = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIHhtbG5zOmMycGE9Imh0dHA6Ly9jMnBhLm9yZy9tYW5pZmVzdCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjOGI1Y2Y2Ij48L3N0b3A+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjYzAyNmQzIj48L3N0b3A+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHBvbHlnb24gcG9pbnRzPSIyNCw4IDM2LDggMjcsNDQgNTYsNDQgNTMsNTYgMTIsNTYiIGZpbGw9InVybCgjZykiPjwvcG9seWdvbj48cG9seWdvbiBwb2ludHM9IjQxLDggNTMsOCA1MCwyMCAzOCwyMCIgZmlsbD0iI2ZmZmZmZiI+PC9wb2x5Z29uPjwvc3ZnPg==';
 
 const STEP_SEQUENCE = [
+  {key:'termin_geplant', label:'Termin geplant'},
   {key:'fahrzeug_angenommen', label:'Angenommen'},
   {key:'diagnose_laeuft', label:'Diagnose'},
   {key:'kostenvoranschlag', label:'Kostenvoranschlag'},
@@ -256,6 +257,7 @@ function simplifiedStatus(s){
   return 'arbeit';
 }
 const STATUS_BANNER_TEXT = {
+  termin_geplant:['Ihr Termin ist eingeplant','Wir freuen uns auf Ihren Besuch.'],
   fahrzeug_angenommen:['Ihr Fahrzeug wurde angenommen','Wir beginnen in Kürze mit der Diagnose.'],
   diagnose_laeuft:['Diagnose läuft','Wir prüfen aktuell Ihr Fahrzeug.'],
   kostenvoranschlag:['Kostenvoranschlag wird erstellt','Sie erhalten in Kürze eine Rückmeldung.'],

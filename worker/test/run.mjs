@@ -7,6 +7,7 @@ import { WaChat } from '../src/whatsapp.js';
 import { finCheckDigit, normalizeRegistration, parseRegistrationLines } from '../src/ai.js';
 import { planTasks } from '../src/tasks.js';
 import { bookingKey } from '../src/booking.js';
+import { reconcilePlanned } from '../src/auto_order.js';
 import { createHmac } from 'node:crypto';
 
 const sha = s => createHash('sha256').update(s).digest('hex');
@@ -131,9 +132,15 @@ await t('Dashboard-Funktion: Nutzer ohne Werkstatt-Code wird abgelehnt', async (
   assert.equal(r.status, 403); assert.equal((await r.json()).error, 'no_workshop');
 });
 await t('Tablet-Daten nur eigene Werkstatt, ohne Token/PIN', async () => {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date());
+  db.Order.push({ id: 'pl-later', workshop_code: 'AL-T1', status: 'termin_geplant', customer_token: 'tok-pl1' }, { id: 'pl-today', workshop_code: 'AL-T1', status: 'termin_geplant', customer_token: 'tok-pl2' });
+  db.OrderTask.push({ id: 'tpl', order_id: 'pl-later', workshop_code: 'AL-T1', title: 'Später', status: 'offen' });
+  db.Appointment.push({ id: 'apl1', workshop_code: 'AL-T1', order_id: 'pl-later', appointment_date: '2099-01-01', status: 'offen' }, { id: 'apl2', workshop_code: 'AL-T1', order_id: 'pl-today', appointment_date: today, status: 'bestaetigt' });
   const r = await call('/getTabletData', null, token, 'GET');
+  db.Order = db.Order.filter(o => !o.id.startsWith('pl-')); db.OrderTask = db.OrderTask.filter(x => x.id !== 'tpl'); db.Appointment = db.Appointment.filter(x => !x.id.startsWith('apl'));
   assert.equal(r.status, 200);
-  assert.deepEqual(r.data.orders.map(o => o.id), ['o1']); assert.equal(r.data.orders[0].customer_token, undefined); assert.equal(r.data.orders[0].has_portal, true);
+  assert.deepEqual(r.data.orders.map(o => o.id).sort(), ['o1', 'pl-today'], 'geplant erst ab Termintag');
+  r.data.orders = r.data.orders.filter(o => o.id === 'o1'); assert.equal(r.data.orders[0].customer_token, undefined); assert.equal(r.data.orders[0].has_portal, true);
   assert.deepEqual(r.data.tasks.map(x => x.id), ['t1']);
   assert.equal(r.data.employees[0].pin, undefined); assert.equal(r.data.employees[0].pin_salt, undefined);
   assert.equal(r.data.workshop.name, 'Testwerkstatt'); assert.equal(r.data.tire_sets.length, 1);
@@ -1651,7 +1658,7 @@ await t('Online-Termin für Neukunden: nur freigeschaltet, freie Zeiten, Pflicht
   assert.equal(a.workshop_code, 'AL-T1'); assert.equal(a.status, 'offen'); assert.equal(a.time_slot, '08:00'); assert.equal(a.appointment_date, date);
   assert.equal(a.service_id, 's1'); assert.equal(a.estimated_duration, 60); assert.equal(a.email, 'nina@example.com'); assert.equal(a.license_plate, 'AB-CD 12');
   assert.equal(a.vehicle_brand, 'Skoda'); assert.equal(a.vehicle_model, 'Octavia Combi'); assert.match(a.notes, /Neukunde/); assert.match(a.notes, /Bremsen quietschen/);
-  { const o = db.Order.find(x => x.id === a.order_id); assert.ok(o, 'Auftrag aus Online-Buchung'); assert.equal(o.license_plate, 'AB-CD 12'); assert.equal(o.status, 'fahrzeug_angenommen'); assert.match(o.description, /online gebucht[\s\S]*Bremsen quietschen/); assert.equal(a.customer_token, o.customer_token); assert.ok(!ok.html.includes(o.customer_token), 'kein Portal-Schlüssel auf der Seite');
+  { const o = db.Order.find(x => x.id === a.order_id); assert.ok(o, 'Auftrag aus Online-Buchung'); assert.equal(o.license_plate, 'AB-CD 12'); assert.equal(o.status, 'termin_geplant'); assert.match(o.description, /online gebucht[\s\S]*Bremsen quietschen/); assert.equal(a.customer_token, o.customer_token); assert.ok(!ok.html.includes(o.customer_token), 'kein Portal-Schlüssel auf der Seite');
     const items = (db.InvoiceItem || []).filter(x => x.order_id === o.id); assert.equal(items.length, db.Service.find(x => x.id === 's1').base_price != null ? 1 : 0);
     assert.equal(db.Order.filter(x => x.workshop_code === 'AL-T1' && String(x.description || '').includes('online gebucht')).length, 1, 'abgelehnte Eingaben erzeugen keinen Auftrag'); }
   assert.equal(mails.length, m0 + 2); assert.deepEqual(mails.slice(-2).map(m => m.to[0]).sort(), ['a@b.de', 'nina@example.com']);
@@ -1782,8 +1789,21 @@ await t('WhatsApp-Assistent: Webhook-Signatur, Zuordnung, Auftragsstand nur eige
   assert.equal(db.Appointment.length, a0 + 1); assert.equal(ap.workshop_code, 'AL-T1'); assert.equal(ap.phone, '+491715550001'); assert.equal(ap.status, 'offen'); assert.equal(ap.notification_channel, 'whatsapp'); assert.equal(ap.customer_id, 'cwa1');
   assert.match(texts().at(-1), /Terminanfrage für .* ist eingetragen/); assert.equal(mails.length, m0 + 1); assert.equal(mails.at(-1).to[0], 'a@b.de');
   { const o = db.Order.find(x => x.id === ap.order_id); assert.ok(o, 'Auftrag automatisch angelegt'); assert.equal(o.workshop_code, 'AL-T1'); assert.equal(o.license_plate, 'AB-WA-1'); assert.equal(o.customer_name, ap.customer_name); assert.equal(o.customer_id, 'cwa1');
-    assert.match(o.order_number, /^\d{4}$/); assert.match(o.customer_token, /^wf-[a-f0-9]{20}$/); assert.match(o.description, /^GEPLANT: Termin am .* noch nicht angenommen/); assert.equal(db.Order.filter(x => x.customer_token === o.customer_token).length, 1);
-    await tap('status'); assert.match(texts().at(-1), /Termin am .* um .* Uhr angefragt/); }
+    assert.match(o.order_number, /^\d{4}$/); assert.match(o.customer_token, /^wf-[a-f0-9]{20}$/); assert.equal(o.status, 'termin_geplant'); assert.match(o.description, /^Termin: \w\w, \d\d\.\d\d\.\d{4}, \d\d:\d\d Uhr – .*über WhatsApp/); assert.equal(db.Order.filter(x => x.customer_token === o.customer_token).length, 1);
+    await tap('status'); assert.match(texts().at(-1), /Termin am .* um .* Uhr angefragt/); 
+    // Abgesagt → geplanter Auftrag samt Aufgaben fällt weg; abgeschlossen → angenommen
+    const mdb = { list: async (e, q) => (db[e] || []).filter(x => Object.entries(q || {}).every(([k, v]) => x[k] === v)),
+      remove: async (e, id) => { db[e] = db[e].filter(x => x.id !== id); }, update: async (e, id, v) => Object.assign(db[e].find(x => x.id === id), v) };
+    db.OrderTask = db.OrderTask || []; db.OrderTask.push({ id: 'tp1', order_id: o.id, workshop_code: 'AL-T1', title: 'x', status: 'offen' });
+    assert.deepEqual(await reconcilePlanned(mdb), { removed: 0, accepted: 0 });
+    ap.status = 'storniert'; assert.deepEqual(await reconcilePlanned(mdb), { removed: 1, accepted: 0 });
+    assert.ok(!db.Order.some(x => x.id === o.id)); assert.ok(!db.OrderTask.some(x => x.id === 'tp1'));
+    db.Order.push({ id: 'op-keep', workshop_code: 'AL-T1', status: 'termin_geplant', invoice_number: 'R-1' }, { id: 'op-done', workshop_code: 'AL-T1', status: 'termin_geplant' }, { id: 'op-manual', workshop_code: 'AL-T1', status: 'termin_geplant' });
+    db.Appointment.push({ id: 'apk', workshop_code: 'AL-T1', order_id: 'op-keep', status: 'storniert' }, { id: 'apd', workshop_code: 'AL-T1', order_id: 'op-done', status: 'abgeschlossen' });
+    assert.deepEqual(await reconcilePlanned(mdb), { removed: 0, accepted: 1 });
+    assert.ok(db.Order.some(x => x.id === 'op-keep'), 'mit Rechnung bleibt'); assert.ok(db.Order.some(x => x.id === 'op-manual'), 'ohne Termin bleibt');
+    assert.equal(db.Order.find(x => x.id === 'op-done').status, 'fahrzeug_angenommen');
+    db.Order = db.Order.filter(x => !x.id.startsWith('op-')); db.Appointment = db.Appointment.filter(x => !['apk', 'apd'].includes(x.id)); ap.status = 'offen'; }
   assert.equal(ap.license_plate, 'AB-WA-1'); assert.equal(ap.vehicle_brand, 'VW');
   // Übergabe an das Team → Mail mit Verlauf (höchstens einmal in 2 Stunden)
   await hook(msg('Ich will einen Mensch sprechen')); assert.equal(mails.length, m0 + 2); assert.match(mails.at(-1).subject, /braucht Ihr Team/);

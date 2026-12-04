@@ -23,6 +23,7 @@ import { publicBookingPage } from './booking.js';
 import { waWebhook, waFunction } from './whatsapp.js';
 import { groupTasks, siblingIds } from './tasks.js';
 import { syncInvoiceMirror } from './invoices.js';
+import { dropPlanned, reconcilePlanned } from './auto_order.js';
 import { handleCeo, readSettings, parseModules, logError, storeTicket } from './ceo.js';
 import { count as countUsage, maybeFlush } from './usage.js';
 
@@ -326,11 +327,15 @@ async function getTabletData(db, sess) {
   const lists = await Promise.all(TABLET_ENTITIES.map(e => cachedList(db, e)));
   const by = Object.fromEntries(TABLET_ENTITIES.map((e, i) => [e, lists[i]]));
   const mine = arr => arr.filter(x => x.workshop_code === code);
-  const orders = mine(by.Order);
+  // Geplante Aufträge (aus Terminanfragen) erst ab dem Termintag auf dem Tablet zeigen
+  const today = berlinToday();
+  const showPlanned = o => by.Appointment.some(a => a.order_id === o.id && a.status !== 'storniert' && String(a.appointment_date).slice(0, 10) <= today);
+  const hidden = new Set(mine(by.Order).filter(o => o.status === 'termin_geplant' && !showPlanned(o)).map(o => o.id));
+  const orders = mine(by.Order).filter(o => !hidden.has(o.id));
   const orderIds = new Set(orders.map(o => o.id));
   const ws = by.Workshop.find(w => w.code === code) || {};
   const [media, notes] = await Promise.all([cachedList(db, 'MediaItem').catch(() => []), cachedList(db, 'InternalNote').catch(() => [])]);
-  const tasks = tabletTasks(by.OrderTask.filter(t => t.workshop_code === code || orderIds.has(t.order_id)), by.Service);
+  const tasks = tabletTasks(by.OrderTask.filter(t => (t.workshop_code === code || orderIds.has(t.order_id)) && !hidden.has(t.order_id)), by.Service);
   // Fotos/Notizen/Timer an einer zusammengeführten (ausgeblendeten) Aufgabe → an der sichtbaren Aufgabe zeigen
   const primary = new Map(); tasks.forEach(t => (t.merged_ids || []).forEach(id => primary.set(id, t.id)));
   const remap = id => (id && primary.get(id)) || id || null;
@@ -821,7 +826,7 @@ async function tabletAction(db, sess, body, env, origin, ctx) {
     let orderStatus = null;
     if (status !== 'offen' && task.order_id) {
       const order = await db.get('Order', task.order_id).catch(() => null);
-      if (order && order.workshop_code === code && order.status === 'fahrzeug_angenommen') {
+      if (order && order.workshop_code === code && ['termin_geplant', 'fahrzeug_angenommen'].includes(order.status)) {
         await db.update('Order', order.id, { status: 'reparatur_laeuft' });
         invalidate('Order'); orderStatus = 'reparatur_laeuft';
       }
@@ -1141,6 +1146,8 @@ async function portalApi(db, body, env, ctx, origin) {
     if (String(ap.appointment_date).slice(0, 10) < berlinToday()) throw new HttpError(400, 'past');
     await db.update('Appointment', ap.id, { status: 'storniert' });
     invalidate('Appointment');
+    // Aus der Anfrage automatisch angelegter Auftrag fällt mit dem Termin weg
+    if (ap.order_id) { const po = await db.get('Order', ap.order_id).catch(() => null); if (po && po.workshop_code === code && await dropPlanned(db, po).catch(() => false)) invalidate('Order', 'OrderTask', 'InvoiceItem'); }
     return { ok: true };
   }
   throw new HttpError(400, 'unknown_action');
@@ -1789,6 +1796,7 @@ export default {
       }));
     } else {
       ctx.waitUntil(runChecks(env).catch(e => console.log('monitor_failed', String(e))));
+      ctx.waitUntil(reconcilePlanned(new Base44(env)).then(r => { if (r.removed || r.accepted) console.log('planned_orders', JSON.stringify(r)); }).catch(e => console.log('planned_orders_failed', String(e))));
     }
   },
   async fetch(request, env, ctx) {
