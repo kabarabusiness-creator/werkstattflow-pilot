@@ -946,37 +946,3 @@ export async function alexDashboard(db, sess, body, env, data) {
     return { ok: true, answer, cards, sources: kb.slice(0, 1).map((k, i) => ({ id: 's' + i, title: k.title })), used_general_knowledge: false, fallback: true };
   }
 }
-
-/* ---------- Motoröl-Vorschlag aus den Fahrzeugdaten ----------
-   Nur ein Vorschlag zum Prüfen: das Tablet zeigt ihn als „KI-Vorschlag“, übernommen wird er erst nach Bestätigung.
-   Ohne ausreichende Angaben (Marke, Modell und Motor/HSN-TSN/Leistung) wird nichts geraten. */
-const OIL_SYSTEM = `Du bist ein erfahrener Kfz-Meister in Deutschland. Aus Fahrzeugdaten bestimmst du die vom Hersteller vorgeschriebene Motoröl-Spezifikation (Herstellerfreigabe, z. B. VW 504 00/507 00, MB 229.52, BMW Longlife-04, ACEA C3), die Viskosität und die Ölfüllmenge beim Ölwechsel MIT Filterwechsel.
-Regeln:
-- Bestimme zuerst den konkreten Motor (Hubraum, Leistung, Kraftstoff, Baujahr, ggf. Motorkennbuchstabe). Ist er nicht eindeutig, nenne die wahrscheinlichste Variante und setze confidence auf "mittel" oder "niedrig".
-- Erfinde nichts. Kennst du die Füllmenge nicht sicher, setze capacity_l auf null. Kennst du die Freigabe nicht sicher, setze spec auf null.
-- confidence "hoch" nur, wenn Motor eindeutig ist und du die Herstellerangaben sicher kennst.
-- Antworte NUR mit JSON: {"engine":"…","capacity_l":4.3,"with_filter":true,"viscosity":"5W-30","spec":"VW 504 00 / 507 00","confidence":"hoch|mittel|niedrig","note":"kurzer Hinweis, z. B. Variante oder worauf zu achten ist"}`;
-export function normalizeOil(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const str = (v, n) => (v == null ? '' : String(v)).replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, n);
-  let cap = raw.capacity_l == null ? null : Number(String(raw.capacity_l).replace(',', '.').replace(/[^\d.]/g, ''));
-  if (!(cap >= 1 && cap <= 15)) cap = null; else cap = Math.round(cap * 10) / 10;
-  const visc = /^\d{1,2}W-?\d{2}$/i.test(str(raw.viscosity, 10)) ? str(raw.viscosity, 10).toUpperCase().replace(/W-?/, 'W-') : '';
-  const spec = str(raw.spec, 100).replace(/^null$/i, '');
-  const confidence = ['hoch', 'mittel', 'niedrig'].includes(raw.confidence) ? raw.confidence : 'niedrig';
-  if (cap == null && !spec && !visc) return null;
-  return { engine: str(raw.engine, 100), capacity_l: cap, with_filter: raw.with_filter !== false, viscosity: visc, spec, confidence, note: str(raw.note, 240) };
-}
-export function oilInputOk(v) {
-  return !!(v.vehicle_brand && v.vehicle_model && (v.engine_code || (v.hsn && v.tsn) || v.power_kw || v.displacement_ccm || v.variant));
-}
-export async function oilSuggest(env, v) {
-  const lines = [
-    ['Marke', v.vehicle_brand], ['Modell', v.vehicle_model], ['Typ/Variante', v.variant], ['Motorkennbuchstabe', v.engine_code],
-    ['HSN/TSN', v.hsn || v.tsn ? `${v.hsn || ''}/${v.tsn || ''}` : ''], ['Kraftstoff', v.fuel_type], ['Leistung', v.power_kw ? `${v.power_kw} kW` : ''],
-    ['Hubraum', v.displacement_ccm ? `${v.displacement_ccm} ccm` : ''], ['Erstzulassung', v.first_registration], ['Getriebe', v.transmission],
-    ['FIN (Modelljahr/Werk)', v.vin && /^[A-HJ-NPR-Z0-9]{17}$/.test(v.vin) ? v.vin.slice(0, 11) + '******' : ''],
-  ].filter(([, x]) => x).map(([k, x]) => `${k}: ${x}`).join('\n');
-  const r = await withTimeout(runAi(env, ALEX_MODEL, { messages: [{ role: 'system', content: OIL_SYSTEM }, { role: 'user', content: `FAHRZEUG:\n${lines}` }], max_tokens: 900, temperature: 0.1 }), ALEX_TIMEOUT_MS);
-  return normalizeOil(parseJsonLoose(textOf(r)));
-}

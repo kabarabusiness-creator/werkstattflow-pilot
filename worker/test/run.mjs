@@ -539,33 +539,6 @@ await t('Fahrzeugdaten: speichern legt Fahrzeug an und verknüpft es, Servicehis
   assert.equal((await call('/tabletAction', { action: 'vehicle_specs_save', order_id: 'o2', oil_spec: 'x' }, token)).status, 404);
   db.Order.splice(db.Order.findIndex(o => o.id === 'o-alt'), 1); db.OrderTask.splice(db.OrderTask.findIndex(t => t.id === 't-alt'), 1);
 });
-await t('Motoröl-Vorschlag: KI-Antwort geprüft und am Fahrzeug gemerkt, ohne Angaben kein Raten', async () => {
-  const o1 = db.Order.find(o => o.id === 'o1');
-  const keep = { hsn: o1.hsn, tsn: o1.tsn, power_kw: o1.power_kw, vehicle_id: o1.vehicle_id };
-  delete o1.vehicle_id; delete o1.hsn; delete o1.tsn; delete o1.power_kw;
-  let aiCalls = 0; let lastPrompt = '';
-  env.AI = { run: async (m, input) => { aiCalls++; lastPrompt = input.messages[1].content; return { response: '```json\n{"engine":"1.5 TSI 110 kW (DPCA)","capacity_l":"4,0","with_filter":true,"viscosity":"0w20","spec":"VW 508 00","confidence":"mittel","note":"Bei 5W-30-Variante VW 504 00"}\n```', usage: { prompt_tokens: 1, completion_tokens: 1 } }; } };
-  let r = await call('/tabletAction', { action: 'vehicle_oil_suggest', order_id: 'o1' }, token);
-  assert.equal(r.data.suggestion, null); assert.equal(r.data.reason, 'zu_wenig_daten'); assert.equal(aiCalls, 0);
-  Object.assign(o1, { hsn: '0603', tsn: 'BQX', power_kw: 110, vin: 'WVWZZZCDZMW123456' });
-  r = await call('/tabletAction', { action: 'vehicle_oil_suggest', order_id: 'o1' }, token);
-  assert.equal(aiCalls, 1);
-  const s = r.data.suggestion;
-  assert.equal(s.capacity_l, 4); assert.equal(s.viscosity, '0W-20'); assert.equal(s.spec, 'VW 508 00'); assert.equal(s.confidence, 'mittel');
-  assert.match(lastPrompt, /HSN\/TSN: 0603\/BQX/); assert.ok(!lastPrompt.includes('123456'), 'keine vollständige FIN an die KI');
-  const v = db.Vehicle.find(x => x.id === r.data.vehicle_id);
-  assert.equal(v.oil_suggestion.spec, 'VW 508 00'); assert.equal(o1.vehicle_id, v.id);
-  // zweiter Aufruf aus dem Speicher, „Neu ermitteln“ fragt erneut
-  r = await call('/tabletAction', { action: 'vehicle_oil_suggest', order_id: 'o1' }, token);
-  assert.equal(r.data.cached, true); assert.equal(aiCalls, 1);
-  await call('/tabletAction', { action: 'vehicle_oil_suggest', order_id: 'o1', refresh: true }, token);
-  assert.equal(aiCalls, 2);
-  // unbrauchbare KI-Antwort → kein Vorschlag
-  env.AI = { run: async () => ({ response: '{"capacity_l":99,"spec":null,"viscosity":"dünn"}', usage: { prompt_tokens: 1, completion_tokens: 1 } }) };
-  r = await call('/tabletAction', { action: 'vehicle_oil_suggest', order_id: 'o1', refresh: true }, token);
-  assert.equal(r.data.suggestion, null); assert.equal(r.data.reason, 'unbekannt');
-  delete env.AI; Object.assign(o1, keep); if (!keep.vehicle_id) delete o1.vehicle_id;
-});
 await t('Aufgaben-Fotos und Sprachberichte kommen mit getTabletData zurück', async () => {
   const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const up = (await call('/tabletAction', { action: 'media_upload', order_id: 'o1', task_id: 'tk-1', data_url: png, caption: 'Bremse' }, token)).data;

@@ -16,7 +16,7 @@
  * gespeichert als SHA-256 in WorkshopSession; PIN = sha256(salt + ":" + pin).
  */
 
-import { alexAsk, tireScan, berichtsheftDraft, oilSuggest, oilInputOk } from './ai.js';
+import { alexAsk, tireScan, berichtsheftDraft } from './ai.js';
 import { offerPageHtml, offerExpired } from './tires.js';
 import { handleFunction } from './dash.js';
 import { publicBookingPage } from './booking.js';
@@ -387,7 +387,7 @@ function tabletVehicleInfo(orders, allOrders, vehicles, allTasks) {
     if (v && !seen.has(v.id)) {
       seen.add(v.id);
       out.push({ id: v.id, license_plate: v.license_plate || '', engine_code: v.engine_code || '', tire_size: v.tire_size || '', next_service_date: v.next_service_date || null, next_service_km: v.next_service_km || null,
-        ...Object.fromEntries(VEHICLE_SPEC_FIELDS.map(f => [f, v[f] == null ? (f === 'torque_specs' ? [] : '') : v[f]])), specs_updated_by: v.specs_updated_by || '', specs_updated_at: v.specs_updated_at || null, oil_suggestion: v.oil_suggestion || null });
+        ...Object.fromEntries(VEHICLE_SPEC_FIELDS.map(f => [f, v[f] == null ? (f === 'torque_specs' ? [] : '') : v[f]])), specs_updated_by: v.specs_updated_by || '', specs_updated_at: v.specs_updated_at || null });
     }
     const key = normPlateKey(o.license_plate);
     const past = allOrders.filter(x => x.id !== o.id && x.status !== 'termin_geplant'
@@ -1082,29 +1082,6 @@ async function tabletAction(db, sess, body, env, origin, ctx) {
     data.specs_updated_by = emp.name; data.specs_updated_at = nowIso();
     const v = await ensureVehicle(db, order, code, data);
     return { ok: true, vehicle_id: v.id };
-  }
-  // Motoröl und Füllmenge aus den Fahrzeugdaten ermitteln (KI-Vorschlag, am Fahrzeug gemerkt; übernommen wird erst nach Prüfung am Tablet)
-  if (action === 'vehicle_oil_suggest') {
-    const order = await ownRecord(db, 'Order', body.order_id, code);
-    const vehicles = (await cachedList(db, 'Vehicle').catch(() => [])).filter(v => v.workshop_code === code);
-    const known = vehicleForOrder(order, vehicles);
-    // Angaben aus Auftrag und Fahrzeug zusammenführen (Fahrzeug hat oft Motorkennbuchstabe/Variante, Auftrag die Fahrzeugschein-Daten)
-    const pick = k => (known && known[k]) || order[k] || '';
-    const input = Object.fromEntries(['vehicle_brand', 'vehicle_model', 'variant', 'engine_code', 'hsn', 'tsn', 'fuel_type', 'power_kw', 'displacement_ccm', 'first_registration', 'transmission', 'vin'].map(k => [k, pick(k)]));
-    if (!oilInputOk(input)) return { ok: true, suggestion: null, reason: 'zu_wenig_daten', message: 'Für einen Vorschlag fehlen Angaben – mindestens Marke, Modell und Motor (HSN/TSN, Leistung oder Motorkennbuchstabe).' };
-    const fp = Object.values(input).join('|');
-    const stored = known && known.oil_suggestion;
-    if (stored && stored.input === fp && !body.refresh) return { ok: true, suggestion: stored, vehicle_id: known.id, cached: true };
-    try { await workshopGate(db, env, code, 'alex'); } catch (_) { return { ok: true, suggestion: null, reason: 'alex_off', message: 'Der Ölvorschlag nutzt ALEX – das Modul ist für diese Werkstatt nicht freigeschaltet.' }; }
-    rateLimit('oil:' + code, 60, 3600_000);
-    let sug;
-    try { sug = await oilSuggest(env, input); }
-    catch (e) { return { ok: true, suggestion: null, reason: 'ai_error', message: (e && e.message) || 'Die KI hat gerade nicht geantwortet.' }; }
-    countUsage('alex', 1, code);
-    if (!sug) return { ok: true, suggestion: null, reason: 'unbekannt', message: 'Für dieses Fahrzeug konnte kein verlässlicher Vorschlag ermittelt werden – bitte Herstellerangabe nachschlagen.' };
-    const suggestion = { ...sug, input: fp, at: nowIso(), by: emp.name };
-    const v = await ensureVehicle(db, order, code, { oil_suggestion: suggestion });
-    return { ok: true, suggestion, vehicle_id: v.id };
   }
   if (action === 'order_complete') {
     const order = await ownRecord(db, 'Order', body.order_id, code);
