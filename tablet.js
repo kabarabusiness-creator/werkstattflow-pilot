@@ -226,7 +226,7 @@ function overlayPending(raw){
     } else if(i.action==='note_add'){
       if(p.task_id) d.task_notes.push({ order_id:p.order_id, task_id:p.task_id, content:p.content, created_date:i.at });
     } else if(i.action==='qc_save'){
-      const o = ord(p.order_id); if(o) o.qc_checklist = (p.qc||[]).map(q=>({ label:q.label, checked:!!q.checked, by:q.checked ? i.emp : '', at:q.checked ? i.at : '' }));
+      const o = ord(p.order_id); if(o) o.qc_checklist = (p.qc||[]).map(q=>({ label:q.label, group:q.group||'', status:q.status||'', checked:!!q.checked, by:q.checked ? i.emp : '', at:q.checked ? i.at : '' }));
     } else if(i.action==='order_complete'){
       const o = ord(p.order_id); if(!o) return;
       o.status = 'abholbereit';
@@ -343,7 +343,7 @@ function carryOverLocalState(prevOrders, nextOrders){
     if(po){
       const pq = state.pendingQC && state.pendingQC[no.id];
       if(pq) no.qc = po.qc;
-      else if(Array.isArray(po.qc) && po.qc.length && !(Array.isArray(no._serverQC) && no._serverQC.length)) no.qc = po.qc;
+      else if(Array.isArray(po.qc) && po.qc.some(q=>q.checked) && !(Array.isArray(no._serverQC) && no._serverQC.length)) no.qc = po.qc;
       no.tasks.forEach(nt=>{
         const pt = (po.tasks||[]).find(t=>t.id===nt.id);
         if(!pt) return;
@@ -422,7 +422,7 @@ function b44MapOrder(o, allTasks, demoImageByBrand){
     images: 0, photos: [], voiceNote: null, voiceError: null, voiceShowManual: false,
     timeStatus: 'idle', startedAt: null, elapsedSec: 0, istMin: null, _voiceParts: [],
   }));
-  return {
+  const mapped = {
     id: o.id,
     orderNumber: o.order_number || o.id,
     vehicle: `${o.vehicle_brand||''} ${o.vehicle_model||''}`.trim(),
@@ -447,10 +447,12 @@ function b44MapOrder(o, allTasks, demoImageByBrand){
     tel: o.phone || '',
     email: o.email || '', hasPortal: !!o.has_portal,
     desc: o.description || '',
-    qc: qcFromServer(o.qc_checklist),
+    qc: null,
     _serverQC: o.qc_checklist || null,
     tasks,
   };
+  mapped.qc = qcFromServer(o.qc_checklist, mapped);
+  return mapped;
 }
 async function workshopLogin(code, name, pin, employeeId){
   const controller = new AbortController();
@@ -1235,7 +1237,7 @@ async function completeOrder(o){
   // Checkliste als Qualitätsbericht mitsenden (Backend legt daraus einen WorkshopLog an).
   tabletAction('order_complete', {
     order_id: o.id,
-    qc: (o.qc||[]).map(q=>({ label:q.label, checked:!!q.checked })),
+    qc: (o.qc||[]).map(q=>({ label:q.label, group:q.group||'', status:q.status||'', checked:!!q.checked })),
   });
   state.pendingOrderStatus[o.id] = { status:'erledigt', progress:100, ts:Date.now() };
   o.tasks.forEach(t=>{ state.pendingTask[t.id] = { status:'done', ts:Date.now() }; });
@@ -2316,7 +2318,7 @@ function renderBenutzerView(ov){
 const faqData = [
   {q:'Wie starte ich die Zeiterfassung für eine Aufgabe?', a:'Öffne die Aufgabe in "Meine Aufträge" → Tab "Aufgaben" und tippe auf "Start" im Zeiterfassungs-Feld. Die Uhr läuft, bis du auf "Fertig" oder "Pause" tippst.'},
   {q:'Wie füge ich ein Foto zu einer Aufgabe hinzu?', a:'In der Aufgabendetail-Ansicht auf "Hinzufügen" bei "Bilder & Notizen" tippen. Das Foto wird dem Auftrag zugeordnet.'},
-  {q:'Warum kann ich einen Auftrag nicht abschließen?', a:'Vor dem Abschluss muss die digitale Qualitätskontrolle (Tab "Checkliste") vollständig abgehakt sein. Der Abschließen-Button zeigt dir, wie viele Punkte noch offen sind.'},
+  {q:'Warum kann ich einen Auftrag nicht abschließen?', a:'Vor dem Abschluss muss jeder Punkt der Checkliste (Tab "Checkliste") beantwortet sein: abgehakt, „Nicht erforderlich“ oder „Nicht möglich“. Die Punkte richten sich nach den Leistungen im Auftrag (z. B. Ölwechsel, Bremsen vorne), dazu kommt immer der Abschluss-Block. Der Abschließen-Button zeigt dir, wie viele Punkte noch offen sind.'},
   {q:'Wie stemple ich Kommen und Gehen?', a:'Links unter deinem Namen: „Kommen stempeln“ morgens antippen, abends „Gehen“. Beim Gehen wählst du deine Pause – vorgeschlagen wird die gesetzliche Mindestpause. Anmelden am Tablet zählt nicht als Kommen, weil sich mehrere ein Tablet teilen. Vergessen? Das Büro kann die Zeit unter „Arbeitszeiten“ korrigieren; nach 16 Stunden wird automatisch ausgestempelt und zur Prüfung markiert.'},
   {q:'Was passiert, wenn ich offline bin?', a:'Einfach weiterarbeiten. Aufgaben starten und abschließen, Zeiten, Notizen, Fotos und die Checkliste werden auf dem Tablet gespeichert und automatisch nachgetragen, sobald das WLAN wieder da ist – mit der richtigen Uhrzeit. Oben rechts siehst du, wie viele Änderungen noch offen sind. Ohne Netz gehen nicht: ALEX-KI, Reifenscan, Chat und neue Daten aus dem Büro.'},
   {q:'Wie ändere ich meine Rolle oder die eines Kollegen?', a:'Nur Admins können das unter "Benutzerverwaltung" in der Sidebar Rollen für Teammitglieder ändern.'},
@@ -2515,31 +2517,77 @@ function task(id,title,cat,catColor,duration,status,statusLabel,desc,progress,im
 const qcSaveTimers = {};
 function saveQC(o){
   state.pendingQC = state.pendingQC || {};
-  state.pendingQC[o.id] = { qc: o.qc.map(q=>({ label:q.label, checked:!!q.checked, by:q.by||'' })), ts: Date.now() };
+  o.qc.forEach(q=>{ q.status = q.checked ? (QC_STATUS[q.status] ? q.status : 'ok') : ''; });
+  state.pendingQC[o.id] = { qc: o.qc.map(q=>({ label:q.label, group:q.group||'', status:q.status||'', checked:!!q.checked, by:q.by||'' })), ts: Date.now() };
   clearTimeout(qcSaveTimers[o.id]);
   qcSaveTimers[o.id] = setTimeout(async ()=>{
     const pend = (state.pendingQC||{})[o.id]; if(!pend) return;
-    const r = await tabletAction('qc_save', { order_id:o.id, qc: pend.qc.map(q=>({ label:q.label, checked:q.checked })) });
+    const r = await tabletAction('qc_save', { order_id:o.id, qc: pend.qc.map(q=>({ label:q.label, group:q.group, status:q.status, checked:q.checked })) });
     if(r && state.pendingQC && state.pendingQC[o.id] === pend) delete state.pendingQC[o.id]; // sonst beim nächsten Abgleich lokal behalten
   }, 600);
 }
-// Gespeicherte Checkliste vom Server übernehmen (Punkte der Standardliste behalten ihre Reihenfolge)
-function qcFromServer(list){
-  const base = defaultQC();
-  if(!Array.isArray(list) || !list.length) return base;
-  const out = base.map(b=>{ const s = list.find(x=>x && x.label===b.label); return s ? { label:b.label, checked:!!s.checked, by:s.by||'', at:s.at||'' } : b; });
-  list.forEach(x=>{ if(x && x.label && !out.some(q=>q.label===x.label)) out.push({ label:x.label, checked:!!x.checked, by:x.by||'', at:x.at||'' }); });
+/* ---------- Checklisten je Dienstleistung (Stand 12/2026) ----------
+   Welche Liste ein Auftrag bekommt, ergibt sich aus den Aufgaben-Titeln und der Auftragsbeschreibung.
+   Jeder Punkt: erledigt (ok), nicht erforderlich (na) oder nicht möglich (nm) – erst dann gilt er als bestätigt.
+   Gleiche Punkte aus mehreren Leistungen erscheinen nur einmal. Der Standardblock kommt immer ans Ende. */
+const QC_TEMPLATES = [
+  { key:'oel', name:'Ölwechsel', rx:/(öl|oel)[\s-]*(wechsel|service)|motor(öl|oel)|(öl|oel)filter|(öl|oel)\s*(&|und|\+)\s*filter/, items:[
+    'Motoröl abgelassen','Ölablassschraube ersetzt','Dichtung erneuert','Ölfilter ersetzt','Motoröl nach Herstellervorgabe eingefüllt','Ölstand geprüft','Dichtigkeit geprüft','Serviceintervall zurückgesetzt'] },
+  { key:'reifen_einl', name:'Reifenwechsel inkl. Einlagerung', rx:/einlager/, items:[
+    'Räder gewechselt','Reifendruck eingestellt','RDKS geprüft/angelernt','Reifenzustand dokumentiert','Profiltiefe dokumentiert','Räder eingelagert'] },
+  { key:'reifen', name:'Reifenwechsel', rx:/(reifen|räder|raeder|rad|sommerreifen|winterreifen|ganzjahresreifen)[\s-]*(wechsel|montage|umstecken|tausch)|umstecken|reifen(montage|service)/, skipIf:['reifen_einl'], items:[
+    'Räder gewechselt','Reifendruck eingestellt','RDKS geprüft/angelernt','Radbefestigung geprüft','Reifenzustand dokumentiert'] },
+  { key:'brems_v', name:'Bremsen vorne', rx:/brems\S*.*vorn|vorderachs\S*.*brems|brems\S*.*\bva\b/, items:[
+    'Bremsbeläge ersetzt','Bremsscheiben ersetzt','Verschleißsensor ersetzt (falls vorhanden)','Bremsanlage geprüft','Bremsflüssigkeitsstand geprüft','Bremsfunktion geprüft'] },
+  { key:'brems_h', name:'Bremsen hinten', rx:/brems\S*.*hint|hinterachs\S*.*brems|brems\S*.*\bha\b/, items:[
+    'Bremsbeläge ersetzt','Bremsscheiben ersetzt','Verschleißsensor ersetzt (falls vorhanden)','Feststellbremse geprüft/eingestellt','Bremsanlage geprüft','Bremsfunktion geprüft'] },
+  // „Bremsen“ ohne Achse (z. B. „Bremsbeläge wechseln“) → Bremsen-Liste ohne Achsangabe
+  { key:'brems', name:'Bremsen', rx:/brems(e|en|belag|beläge|belaege|scheibe|scheiben|sattel|service|anlage)/, skipIf:['brems_v','brems_h'], items:[
+    'Bremsbeläge ersetzt','Bremsscheiben ersetzt','Verschleißsensor ersetzt (falls vorhanden)','Bremsanlage geprüft','Bremsflüssigkeitsstand geprüft','Bremsfunktion geprüft'] },
+  { key:'klima', name:'Klimaservice', rx:/klima/, items:[
+    'Kältemittel abgesaugt','Dichtigkeitsprüfung durchgeführt','Klimakompressoröl ergänzt','Kältemittel nach Herstellervorgabe befüllt','Verdampfer/Klimaanlage desinfiziert','Funktion geprüft'] },
+  { key:'diag', name:'Diagnose / Fehlerauslese', rx:/diagnose|fehlerspeicher|fehler\s*(auslesen|auslese|code)|fehlercode|auslese/, items:[
+    'Fehlerspeicher ausgelesen','Fehlerprotokoll erstellt','Diagnose durchgeführt','Fehlerursache dokumentiert','Reparaturempfehlung erstellt'] },
+  { key:'insp_gross', name:'Inspektion groß', rx:/gro(ß|ss)\S*\s*inspektion|inspektion\s*(\(|–|-)?\s*gro(ß|ss)|haupt-?inspektion/, items:[
+    'Motorölservice durchgeführt','Ölfilter ersetzt','Luftfilter geprüft/ersetzt','Innenraumfilter geprüft/ersetzt','Bremsflüssigkeit geprüft/gewechselt','Bremsanlage geprüft','Reifen geprüft','Fahrwerk geprüft','Beleuchtung geprüft','Fehlerspeicher geprüft','Probefahrt durchgeführt','Serviceeintrag dokumentiert'] },
+  { key:'insp_klein', name:'Inspektion klein', rx:/inspektion/, skipIf:['insp_gross'], items:[
+    'Motorölservice durchgeführt','Flüssigkeitsstände geprüft','Bremsanlage geprüft','Reifen geprüft','Beleuchtung geprüft','Fehlerspeicher geprüft','Serviceeintrag dokumentiert','Serviceintervall zurückgesetzt'] },
+  { key:'tuev', name:'TÜV/AU Vorbereitung', rx:/t(ü|ue)v|\bhu\b|\bau\b|hauptuntersuchung|abgasuntersuchung/, items:[
+    'Beleuchtung geprüft','Bremsanlage geprüft','Reifen geprüft','Fahrwerk geprüft','Scheibenwischer geprüft','Flüssigkeitsstände geprüft','Fehlerspeicher geprüft','Mängel dokumentiert','Fahrzeug prüfbereit'] },
+];
+const QC_STANDARD = { key:'standard', name:'Abschluss (alle Leistungen)', items:[
+  'Zusatzmängel festgestellt','Zusatzarbeiten mit Kunde abgestimmt','Fotos dokumentiert','Ersatzteile verbucht','Qualitätskontrolle durchgeführt','Auftrag abgeschlossen'] };
+const QC_STATUS = { ok:'Erledigt', na:'Nicht erforderlich', nm:'Nicht möglich' };
+// Welche Leistungen stecken im Auftrag? (Aufgaben-Titel + Auftragsbeschreibung)
+function qcTemplatesFor(o){
+  const texts = [...((o && o.tasks) || []).map(t=>t.title||''), (o && o.desc) || ''].map(x=>String(x).toLowerCase());
+  const hit = new Set();
+  QC_TEMPLATES.forEach(tp=>{ if(texts.some(t=>tp.rx.test(t.replace(/bremsflüssigkeit|bremsfluessigkeit/g,'')))) hit.add(tp.key); });
+  return QC_TEMPLATES.filter(tp=>hit.has(tp.key) && !(tp.skipIf||[]).some(k=>hit.has(k)));
+}
+function buildQC(o){
+  const out = [];
+  [...qcTemplatesFor(o), QC_STANDARD].forEach(tp=>tp.items.forEach(label=>{
+    if(!out.some(q=>q.label===label)) out.push({ label, group:tp.name, checked:false, status:'' });
+  }));
   return out;
 }
-function defaultQC(){
-  return [
-    {label:'Drehmoment geprüft', checked:false},
-    {label:'Ölstand geprüft', checked:false},
-    {label:'Probefahrt durchgeführt', checked:false},
-    {label:'Fehlerspeicher gelöscht', checked:false},
-    {label:'Werkzeug entfernt', checked:false},
-    {label:'Motorraum sauber', checked:false},
-  ];
+function qcNorm(q){ const st = q && QC_STATUS[q.status] ? q.status : (q && q.checked ? 'ok' : ''); return st; }
+// Gespeicherte Checkliste vom Server übernehmen: Liste kommt aus den Leistungen des Auftrags,
+// gespeicherte Antworten werden per Bezeichnung übernommen. Bereits bestätigte Punkte einer älteren Liste bleiben sichtbar.
+function qcFromServer(list, o){
+  const base = buildQC(o);
+  if(!Array.isArray(list) || !list.length) return base;
+  const out = base.map(b=>{ const s = list.find(x=>x && x.label===b.label); if(!s) return b; const st = qcNorm(s); return { ...b, status:st, checked:!!st, by:s.by||'', at:s.at||'' }; });
+  list.forEach(x=>{ const st = qcNorm(x); if(x && x.label && st && !out.some(q=>q.label===x.label)) out.push({ label:x.label, group:x.group || 'Weitere Punkte', status:st, checked:true, by:x.by||'', at:x.at||'' }); });
+  return out;
+}
+function defaultQC(){ return buildQC(null); }
+function qcSet(q, st){
+  q.status = QC_STATUS[st] ? st : '';
+  q.checked = !!q.status;
+  q.by = q.checked && state.currentUser ? state.currentUser.name : '';
+  q.at = q.checked ? new Date().toISOString() : '';
 }
 
 let orders = [
@@ -2611,6 +2659,7 @@ let orders = [
     ]
   },
 ];
+orders.forEach(o=>{ o.qc = buildQC(o); }); // Demo: Checkliste passend zu den Aufgaben
 
 const statusMeta = {
   arbeit:{label:'In Arbeit', cls:'arbeit'},
@@ -2895,17 +2944,28 @@ function renderTabPanel(){
     renderTaskDetail(selectedTask);
   } else if(state.detailTab==='checkliste'){
     const done = o.qc.filter(q=>q.checked).length;
+    const pct = o.qc.length ? done/o.qc.length : 0;
+    const groups = [];
+    o.qc.forEach((q,i)=>{ const g = q.group || 'Checkliste'; let gr = groups.find(x=>x.name===g); if(!gr){ gr = { name:g, items:[] }; groups.push(gr); } gr.items.push({ q, i }); });
     el.innerHTML = `
       <div class="qc-head">
-        <div class="qc-head-txt"><b>Digitale Qualitätskontrolle</b><span>${done} von ${o.qc.length} Punkten erledigt · Pflicht vor Auftragsabschluss</span></div>
-        <div class="qc-ring"><svg viewBox="0 0 36 36"><circle class="qc-ring-bg" cx="18" cy="18" r="15.5"/><circle class="qc-ring-fill" cx="18" cy="18" r="15.5" style="stroke-dasharray:${(done/o.qc.length*97.4).toFixed(1)} 97.4"/></svg><span>${Math.round(done/o.qc.length*100)}%</span></div>
+        <div class="qc-head-txt"><b>Digitale Qualitätskontrolle</b><span>${done} von ${o.qc.length} Punkten bestätigt · Pflicht vor Auftragsabschluss</span></div>
+        <div class="qc-ring"><svg viewBox="0 0 36 36"><circle class="qc-ring-bg" cx="18" cy="18" r="15.5"/><circle class="qc-ring-fill" cx="18" cy="18" r="15.5" style="stroke-dasharray:${(pct*97.4).toFixed(1)} 97.4"/></svg><span>${Math.round(pct*100)}%</span></div>
       </div>
-      ${o.qc.map((q,i)=>`
-        <div class="checklist-item ${q.checked?'checked':''}">
-          <div class="check ${q.checked?'done':''}" data-qccheck="${i}">${q.checked?iconCheck:''}</div>
-          <span class="lab">${escHtml(q.label)}${q.checked && q.by ? `<em class="qc-by">${escHtml(q.by)}</em>` : ''}</span>
-        </div>
-      `).join('')}
+      <p class="qc-hint">Jeden Punkt abhaken – oder „Nicht erforderlich“ bzw. „Nicht möglich“ wählen, wenn er bei diesem Fahrzeug nicht passt.</p>
+      ${groups.map(gr=>{
+        const gd = gr.items.filter(x=>x.q.checked).length;
+        return `<div class="qc-group"><div class="qc-group-head"><b>${escHtml(gr.name)}</b><span>${gd}/${gr.items.length}</span></div>
+        ${gr.items.map(({q,i})=>{ const st = q.checked ? (q.status||'ok') : '';
+          return `<div class="checklist-item ${st ? 'checked st-'+st : ''}">
+            <div class="check ${st==='ok'?'done':st?'qc-'+st:''}" data-qcset="${i}:${st==='ok'?'':'ok'}" role="button" aria-label="${escHtml(q.label)} erledigt">${st==='ok'?iconCheck:st==='na'?'–':st==='nm'?'!':''}</div>
+            <span class="lab" data-qcset="${i}:${st==='ok'?'':'ok'}">${escHtml(q.label)}${st && st!=='ok' ? `<em class="qc-st">${QC_STATUS[st]}</em>` : ''}${q.checked && q.by ? `<em class="qc-by">${escHtml(q.by)}</em>` : ''}</span>
+            <div class="qc-alt">
+              <button type="button" class="${st==='na'?'on':''}" data-qcset="${i}:${st==='na'?'':'na'}">Nicht erforderlich</button>
+              <button type="button" class="${st==='nm'?'on nm':''}" data-qcset="${i}:${st==='nm'?'':'nm'}">Nicht möglich</button>
+            </div>
+          </div>`; }).join('')}
+        </div>`; }).join('')}
     `;
   } else if(state.detailTab==='teile'){
     const parts = [
@@ -3398,12 +3458,12 @@ document.addEventListener('click', (e)=>{
     renderOtherView('dashboard');
     return;
   }
-  const qccheck = e.target.closest('[data-qccheck]');
-  if(qccheck){
+  const qcset = e.target.closest('[data-qcset]');
+  if(qcset){
     const o = getSelectedOrder();
-    const i = parseInt(qccheck.dataset.qccheck,10);
-    o.qc[i].checked = !o.qc[i].checked;
-    o.qc[i].by = o.qc[i].checked && state.currentUser ? state.currentUser.name : '';
+    const [iStr, st] = qcset.dataset.qcset.split(':');
+    const q = o && o.qc[parseInt(iStr,10)]; if(!q) return;
+    qcSet(q, st);
     saveQC(o);
     renderTabPanel();
     return;
@@ -6940,7 +7000,7 @@ function vcDone(hit){
   if(hit.kind==='qc'){
     const q = o.qc[hit.qcIndex];
     if(q.checked){ vcSay('ok', `„${escHtml(q.label)}“ ist schon abgehakt.`, `${q.label} ist schon abgehakt.`); return; }
-    q.checked = true; q.by = state.currentUser ? state.currentUser.name : '';
+    qcSet(q, 'ok');
     vcShow(o, null, 'checkliste'); saveQC(o); renderTabPanel();
     vc.undo = { kind:'qc', o, i:hit.qcIndex };
     vcSay('ok', `Checkliste: <b>${escHtml(q.label)}</b> abgehakt`, `${q.label} abgehakt.`, { undo:true });
@@ -6980,7 +7040,7 @@ function vcCloseOrder(o){
 function vcUndo(){
   const u = vc.undo; vc.undo = null;
   if(!u){ vcSay('warn', 'Nichts zum Rückgängigmachen.', 'Nichts zum Rückgängigmachen.'); return; }
-  if(u.kind==='qc'){ const q = u.o.qc[u.i]; q.checked = false; q.by = ''; vcShow(u.o, null, 'checkliste'); saveQC(u.o); renderTabPanel(); vcSay('ok', `„${escHtml(q.label)}“ wieder offen.`, 'Rückgängig gemacht.'); return; }
+  if(u.kind==='qc'){ const q = u.o.qc[u.i]; qcSet(q, ''); vcShow(u.o, null, 'checkliste'); saveQC(u.o); renderTabPanel(); vcSay('ok', `„${escHtml(q.label)}“ wieder offen.`, 'Rückgängig gemacht.'); return; }
   if(u.kind==='task'){ Object.assign(u.t, u.prev); recalcProgress(u.o); saveTaskStatus(u.t); vcShow(u.o, u.t); vcSay('ok', `<b>${escHtml(u.t.title)}</b> wieder offen.`, 'Rückgängig gemacht.'); return; }
   if(u.kind==='bulk'){ u.items.forEach(x=>Object.assign(x.t, x.prev)); recalcProgress(u.o); u.items.forEach(x=>saveTaskStatus(x.t)); vcShow(u.o, u.items[0].t); vcSay('ok', `${u.items.length} Aufgabe${u.items.length>1?'n':''} am <b>${escHtml(u.o.vehicle)}</b> wieder offen.`, 'Rückgängig gemacht.'); return; }
   if(u.kind==='start'){ vcShow(u.o, u.t); pauseTimer(u.t); vcSay('ok', `Zeit für <b>${escHtml(u.t.title)}</b> angehalten.`, 'Zeit angehalten.'); }
@@ -7035,7 +7095,7 @@ function vcRun(cmd, heard){
       const hit = vcResolve(cmd.target, cmd.intent, cmd.hit); if(!hit) return;
       if(cmd.intent==='done') vcDone(hit);
       else if(hit.kind==='task'){ const t = hit.task; const prev = { status:t.status, statusLabel:t.statusLabel, progress:t.progress }; t.status='open'; t.statusLabel='Ausstehend'; t.progress=0; recalcProgress(hit.order); saveTaskStatus(t); vcShow(hit.order, t); vc.undo = { kind:'task', o:hit.order, t, prev }; vcSay('ok', `<b>${escHtml(t.title)}</b> wieder offen.`, `${t.title} wieder offen.`, { undo:true }); }
-      else { const q = hit.order.qc[hit.qcIndex]; q.checked=false; q.by=''; vcShow(hit.order, null, 'checkliste'); saveQC(hit.order); renderTabPanel(); vcSay('ok', `„${escHtml(q.label)}“ wieder offen.`, 'Wieder offen.'); }
+      else { const q = hit.order.qc[hit.qcIndex]; qcSet(q, ''); vcShow(hit.order, null, 'checkliste'); saveQC(hit.order); renderTabPanel(); vcSay('ok', `„${escHtml(q.label)}“ wieder offen.`, 'Wieder offen.'); }
       return;
     }
     case 'start': {

@@ -1764,3 +1764,24 @@
   .db-duty{flex:1 1 100%;}
   .db-btn.side{flex:1 1 40%;}
 }
+
+/* ---------- Checklisten je Leistung (12/2026) ---------- */
+.qc-hint{font-size:12.5px;color:var(--text-dim);margin:-4px 2px 14px;line-height:1.45;}
+.qc-group{margin-bottom:18px;}
+.qc-group-head{display:flex;align-items:baseline;justify-content:space-between;margin:0 2px 8px;}
+.qc-group-head b{font-family:var(--font-display, inherit);font-size:14px;font-weight:600;color:var(--text);}
+.qc-group-head span{font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-faint);}
+.checklist-item{flex-wrap:wrap;}
+.checklist-item .check{width:30px;height:30px;border-radius:9px;cursor:pointer;flex-shrink:0;}
+.checklist-item .check svg{width:17px;height:17px;}
+.checklist-item .lab{cursor:pointer;min-width:160px;}
+.checklist-item.st-na .lab,.checklist-item.st-nm .lab{text-decoration:none;color:var(--text-dim);}
+.qc-st{display:inline-block;font-style:normal;font-size:11px;font-weight:600;margin-left:8px;padding:2px 8px;border-radius:999px;background:var(--surface);color:var(--text-dim);vertical-align:1px;}
+.checklist-item.st-nm .qc-st{background:rgba(245,158,11,.16);color:var(--warning, #b45309);}
+.qc-alt{display:flex;gap:6px;flex-shrink:0;}
+.qc-alt button{font:inherit;font-size:12px;font-weight:600;min-height:38px;padding:0 12px;border-radius:10px;border:1px solid var(--border);background:transparent;color:var(--text-dim);cursor:pointer;}
+.qc-alt button.on{background:var(--surface-hover, var(--surface));color:var(--text);border-color:var(--text-faint);}
+.qc-alt button.on.nm{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.55);color:var(--warning, #b45309);}
+@media (max-width: 900px){ .qc-alt{width:100%;padding-left:42px;} .qc-alt button{flex:1;} }
+.checklist-item .check.qc-na{background:var(--surface);border-color:var(--text-faint);color:var(--text-dim);font-weight:700;font-size:16px;}
+.checklist-item .check.qc-nm{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.6);color:var(--warning, #b45309);font-weight:800;font-size:15px;}

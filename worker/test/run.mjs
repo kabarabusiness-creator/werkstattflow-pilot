@@ -454,6 +454,28 @@ await t('Qualitätskontrolle: Haken sofort am Auftrag gespeichert, wer/wann blei
   assert.equal((await call('/tabletAction', { action: 'qc_save', order_id: 'o2', qc: [{ label: 'x', checked: true }] }, token)).status, 404);
   assert.equal((await call('/tabletAction', { action: 'qc_save', order_id: 'o1', qc: [] }, token)).status, 400);
 });
+await t('Checkliste: „Nicht erforderlich“/„Nicht möglich“ und Gruppe werden gespeichert', async () => {
+  await call('/tabletAction', { action: 'qc_save', order_id: 'o1', qc: [
+    { label: 'Bremsbeläge ersetzt', group: 'Bremsen vorne', status: 'ok', checked: true },
+    { label: 'Verschleißsensor ersetzt (falls vorhanden)', group: 'Bremsen vorne', status: 'na', checked: true },
+    { label: 'Bremsfunktion geprüft', group: 'Bremsen vorne', status: 'nm', checked: true },
+    { label: 'Fotos dokumentiert', group: 'Abschluss (alle Leistungen)', status: '', checked: false },
+  ] }, token);
+  const q = db.Order.find(o => o.id === 'o1').qc_checklist;
+  assert.deepEqual(q.map(x => x.status), ['ok', 'na', 'nm', '']);
+  assert.equal(q[1].group, 'Bremsen vorne'); assert.equal(q[1].checked, true); assert.ok(q[1].by); assert.equal(q[3].by, '');
+  // Statuswechsel na → ok setzt neuen Zeitstempel, unveränderte Punkte behalten ihn
+  const at0 = q[0].at;
+  await call('/tabletAction', { action: 'qc_save', order_id: 'o1', qc: [
+    { label: 'Bremsbeläge ersetzt', group: 'Bremsen vorne', status: 'ok', checked: true },
+    { label: 'Verschleißsensor ersetzt (falls vorhanden)', group: 'Bremsen vorne', status: '', checked: false },
+  ] }, token);
+  const q2 = db.Order.find(o => o.id === 'o1').qc_checklist;
+  assert.equal(q2[0].at, at0); assert.equal(q2[1].status, ''); assert.equal(q2[1].by, '');
+  // ältere Tablets (nur checked) → Status ok
+  await call('/tabletAction', { action: 'qc_save', order_id: 'o1', qc: [{ label: 'Alt', checked: true }] }, token);
+  assert.equal(db.Order.find(o => o.id === 'o1').qc_checklist[0].status, 'ok');
+});
 await t('Aufgaben-Fotos und Sprachberichte kommen mit getTabletData zurück', async () => {
   const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const up = (await call('/tabletAction', { action: 'media_upload', order_id: 'o1', task_id: 'tk-1', data_url: png, caption: 'Bremse' }, token)).data;

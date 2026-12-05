@@ -923,15 +923,20 @@ async function tabletAction(db, sess, body, env, origin, ctx) {
   // Qualitätskontrolle: jeder Haken wird sofort am Auftrag gespeichert (überlebt Neuladen/Gerätewechsel)
   if (action === 'qc_save') {
     const order = await ownRecord(db, 'Order', body.order_id, code);
-    if (!Array.isArray(body.qc) || !body.qc.length || body.qc.length > 50) throw new HttpError(400, 'params');
+    if (!Array.isArray(body.qc) || !body.qc.length || body.qc.length > 80) throw new HttpError(400, 'params');
     const prev = Array.isArray(order.qc_checklist) ? order.qc_checklist : [];
     const qc = body.qc.map(q => {
       const label = String((q && q.label) || '').slice(0, 200);
-      const checked = !!(q && q.checked);
+      const group = String((q && q.group) || '').slice(0, 80);
+      // Status: ok = erledigt, na = nicht erforderlich, nm = nicht möglich (ältere Tablets senden nur checked)
+      const raw = q && ['ok', 'na', 'nm'].includes(q.status) ? q.status : '';
+      const checked = !!(q && q.checked) || !!raw;
+      const status = checked ? (raw || 'ok') : '';
       const old = prev.find(p => p.label === label);
-      // Wer/wann nur ändern, wenn sich der Haken wirklich ändert
-      if (old && !!old.checked === checked) return { label, checked, by: old.by || '', at: old.at || '' };
-      return { label, checked, by: checked ? emp.name : '', at: checked ? clientTime(body) : '' };
+      const oldStatus = old ? (old.status || (old.checked ? 'ok' : '')) : null;
+      // Wer/wann nur ändern, wenn sich die Antwort wirklich ändert
+      if (old && oldStatus === status) return { label, group, status, checked, by: old.by || '', at: old.at || '' };
+      return { label, group, status, checked, by: checked ? emp.name : '', at: checked ? clientTime(body) : '' };
     });
     await db.update('Order', order.id, { qc_checklist: qc });
     invalidate('Order');
@@ -942,8 +947,16 @@ async function tabletAction(db, sess, body, env, origin, ctx) {
     // Wiederholung aus der Offline-Warteschlange: schon abgeschlossen → keine zweite Meldung/Kunden-Mail
     if (body.replay && ['abholbereit', 'abgeschlossen'].includes(order.status)) return { ok: true, replayed: true };
     const doneAt = clientTime(body);
-    const qc = Array.isArray(body.qc) ? body.qc.slice(0, 50) : [];
-    const lines = qc.map(q => `${q.checked ? '✓' : '✗'} ${String(q.label || '').slice(0, 200)}`);
+    const qc = Array.isArray(body.qc) ? body.qc.slice(0, 80) : [];
+    const QC_TXT = { na: ' (nicht erforderlich)', nm: ' (nicht möglich)' };
+    let lastGroup = '';
+    const lines = [];
+    qc.forEach(q => {
+      const g = String(q.group || '').slice(0, 80);
+      if (g && g !== lastGroup) { lines.push(`${lines.length ? '\n' : ''}${g}`); lastGroup = g; }
+      const st = ['ok', 'na', 'nm'].includes(q.status) ? q.status : (q.checked ? 'ok' : '');
+      lines.push(`${st === 'ok' ? '✓' : st === 'na' ? '–' : st === 'nm' ? '!' : '✗'} ${String(q.label || '').slice(0, 200)}${QC_TXT[st] || ''}`);
+    });
     await db.create('WorkshopLog', {
       title: 'Qualitätsprüfung & Fertigmeldung', log_type: 'qualitaet',
       description: lines.length ? lines.join('\n') : 'Auftrag am Tablet abgeschlossen.',
