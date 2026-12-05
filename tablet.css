@@ -1924,3 +1924,31 @@ textarea.ai-input{resize:vertical;line-height:1.45;}
 .df-actions .btn[disabled]{opacity:.55;pointer-events:none;}
 @media (max-width: 900px){ .df-prio-pick{grid-template-columns:repeat(3,1fr);} .df-prio-pick button{padding:8px 10px;} .df-prio-pick span{font-size:11px;} }
 .ai-input{font-weight:500;}
+/* Motoröl-Vorschlag (KI) */
+.vf-chip.ki{border-style:dashed;border-color:rgba(139,92,246,.55);background:var(--accent-soft, rgba(139,92,246,.08));}
+.vf-chip.ki small{color:var(--accent-2);}
+.oil-sug{border:1px dashed rgba(139,92,246,.55);background:var(--accent-soft, rgba(139,92,246,.07));border-radius:var(--radius);padding:14px 16px;margin-bottom:12px;}
+.oil-sug.loading,.oil-sug.muted{display:flex;gap:12px;align-items:center;flex-wrap:wrap;}
+.oil-sug.loading > div,.oil-sug.muted > div{flex:1;min-width:220px;}
+.oil-sug.loading svg,.oil-sug.muted svg{width:20px;height:20px;color:var(--accent-2);flex-shrink:0;}
+.oil-sug.loading svg{animation:oilSpin 1.6s linear infinite;}
+@keyframes oilSpin{to{transform:rotate(360deg);}}
+.oil-sug.muted{border-style:solid;border-color:var(--border-soft);background:var(--panel);}
+.oil-sug b{display:block;font-size:14px;}
+.oil-sug.loading span,.oil-sug.muted span{display:block;font-size:12.5px;color:var(--text-dim);margin-top:2px;}
+.oil-sug-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.oil-sug-head svg{width:18px;height:18px;color:var(--accent-2);}
+.oil-sug-head b{flex:1;min-width:200px;}
+.oil-conf{font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:999px;background:rgba(234,179,8,.16);color:#a16207;}
+.oil-sug.conf-hoch .oil-conf{background:rgba(22,163,74,.14);color:var(--success, #15803d);}
+.oil-sug.conf-niedrig .oil-conf{background:rgba(220,38,38,.12);color:#dc2626;}
+[data-theme="dark"] .oil-conf{color:#facc15;} [data-theme="dark"] .oil-sug.conf-hoch .oil-conf{color:#4ade80;} [data-theme="dark"] .oil-sug.conf-niedrig .oil-conf{color:#f87171;}
+.oil-sug-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;margin-top:12px;}
+.oil-sug-grid div{background:var(--panel);border:1px solid var(--border-soft);border-radius:10px;padding:9px 12px;display:flex;flex-direction:column;gap:2px;}
+.oil-sug-grid span{font-size:11.5px;color:var(--text-faint);font-weight:600;}
+.oil-sug-grid b{font-size:15px;font-weight:600;}
+.oil-sug-grid em{font-style:normal;color:var(--text-faint);font-weight:500;font-size:13px;}
+.oil-note{margin:10px 0 0;font-size:13px;color:var(--text-dim);}
+.oil-warn{display:flex;gap:8px;margin:10px 0 0;font-size:12.5px;line-height:1.45;color:var(--text-dim);}
+.oil-warn svg{width:16px;height:16px;flex-shrink:0;color:#d97706;margin-top:1px;}
+.vm-ki{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--accent-soft, rgba(139,92,246,.12));color:var(--accent-2);margin-left:4px;vertical-align:1px;}

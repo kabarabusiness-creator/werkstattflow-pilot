@@ -281,7 +281,7 @@ async function resumeSession(){
   outboxSessionChanged();
   return true;
 }
-const ACTION_LABELS = { defect_save:'Zusatzmangel', defect_delete:'Zusatzmangel', defect_request_approval:'Kundenfreigabe', vehicle_specs_save:'Fahrzeugdaten', tire_photo:'Reifenfoto', tire_scan:'Reifenscan', task_update:'Aufgabe', worktime_start:'Zeiterfassung', worktime_stop:'Zeiterfassung', media_upload:'Foto', note_add:'Notiz', order_complete:'Auftragsabschluss' };
+const ACTION_LABELS = { vehicle_oil_suggest:'Ölvorschlag', defect_save:'Zusatzmangel', defect_delete:'Zusatzmangel', defect_request_approval:'Kundenfreigabe', vehicle_specs_save:'Fahrzeugdaten', tire_photo:'Reifenfoto', tire_scan:'Reifenscan', task_update:'Aufgabe', worktime_start:'Zeiterfassung', worktime_stop:'Zeiterfassung', media_upload:'Foto', note_add:'Notiz', order_complete:'Auftragsabschluss' };
 async function tabletAction(action, payload){
   if(state.writeSupported === false) return null;
   if(!state.sessionToken) return null;
@@ -311,7 +311,7 @@ async function tabletAction(action, payload){
     }
     const functionMissing = res.status===404 && /not found or not deployed/i.test(String(data.message||data.detail||''));
     // neue Funktionen, die der Server noch nicht kennt, dürfen das Speichern insgesamt nicht abschalten
-    if(data.error==='unknown_action' && ['defect_save','defect_delete','defect_request_approval','vehicle_specs_save'].includes(action)){
+    if(data.error==='unknown_action' && ['defect_save','defect_delete','defect_request_approval','vehicle_specs_save','vehicle_oil_suggest'].includes(action)){
       showUpdateToast(`${ACTION_LABELS[action]||action}: Funktion wird gerade freigeschaltet – bitte in ein paar Minuten erneut versuchen.`);
       return null;
     }
@@ -1180,6 +1180,11 @@ function setMainView(view){
 
 function openVehicleModal(o){
   const body = document.getElementById('vehicleModalBody');
+  state.vmOrderId = o.id;
+  const vv = state.base44Data ? aiVehicle(o) : null;
+  const vsg = vv && vv.oil_suggestion;
+  if(state.base44Data) setTimeout(()=>aiOilAuto(o), 0);
+  const oilRow = (lbl, confirmed, sugText) => `<div class="vm-field"><div class="lbl">${lbl}</div><div class="val">${confirmed ? escHtml(confirmed) : sugText ? `${escHtml(sugText)} <span class="vm-ki">KI-Vorschlag · prüfen</span>` : state.oilAsk[o.id]==='loading' ? '<span class="vm-ki">wird ermittelt …</span>' : '—'}</div></div>`;
   body.innerHTML = `
     <div class="vm-head">
       <img src="${o.image}" alt="${o.vehicle}">
@@ -1198,6 +1203,8 @@ function openVehicleModal(o){
       <div class="vm-field"><div class="lbl">Km-Stand</div><div class="val">${o.km}</div></div>
       <div class="vm-field"><div class="lbl">Erstzulassung</div><div class="val">${o.erst}</div></div>
       <div class="vm-field"><div class="lbl">TÜV gültig bis</div><div class="val">${o.tuev||'—'}</div></div>
+      ${state.base44Data ? `${oilRow('Motoröl – Menge', vv && vv.oil_capacity, oilCapLabel(vsg))}${oilRow('Motoröl – Spezifikation', vv && vv.oil_spec, oilSpecLabel(vsg))}
+      <div class="vm-field"><div class="lbl">Reifendruck VA / HA</div><div class="val">${vv && (vv.tire_pressure_front || vv.tire_pressure_rear) ? escHtml(`${aiBar(vv.tire_pressure_front)||'–'} / ${aiBar(vv.tire_pressure_rear)||'–'}`) : '—'}</div></div>` : ''}
     </div>
     <div class="vm-cust-row">
       <span class="avatar">${initials(o.customer)}</span>
@@ -7429,6 +7436,65 @@ function aiEuro(n){ return n==null || n==='' ? '' : Number(n).toLocaleString('de
 function aiBar(v){ const s = String(v||'').trim(); return !s ? '' : /bar/i.test(s) ? s : s + ' bar'; }
 function aiHasSpecs(v){ return !!(v && (v.oil_capacity || v.oil_spec || v.tire_pressure_front || v.tire_pressure_rear || v.maintenance_specs || (v.torque_specs||[]).length)); }
 
+/* ---- Motoröl aus den Fahrzeugdaten ermitteln (KI-Vorschlag, wird erst nach Prüfung übernommen) ---- */
+state.oilAsk = {}; // orderId → 'loading' | { reason, message } | 'done'
+const OIL_CONF = { hoch:'hoch', mittel:'mittel', niedrig:'niedrig' };
+const oilLiter = n => Number(n).toLocaleString('de-DE', { minimumFractionDigits:1, maximumFractionDigits:1 });
+function oilCapLabel(sg){ return sg && sg.capacity_l ? `ca. ${oilLiter(sg.capacity_l)} l${sg.with_filter!==false ? ' mit Filter' : ''}` : ''; }
+function oilSpecLabel(sg){ return sg ? [sg.viscosity, sg.spec].filter(Boolean).join(' · ') : ''; }
+function oilConfirmed(v){ return !!(v && (v.oil_capacity || v.oil_spec)); }
+function aiOilAuto(o, force){
+  if(!state.base44Data || !o || String(o.id).startsWith('demo')) return;
+  const v = aiVehicle(o);
+  if(!force && (oilConfirmed(v) || (v && v.oil_suggestion) || state.oilAsk[o.id])) return;
+  state.oilAsk[o.id] = 'loading';
+  tabletAction('vehicle_oil_suggest', { order_id:o.id, refresh: force ? true : undefined }).then(r=>{
+    if(!r){ state.oilAsk[o.id] = { reason:'fehler', message:'Ölvorschlag gerade nicht verfügbar.' }; }
+    else if(r.suggestion){
+      const d = aiData(); d.vehicles = Array.isArray(d.vehicles) ? d.vehicles : [];
+      let veh = d.vehicles.find(x=>x.id===r.vehicle_id);
+      if(!veh){ veh = { id:r.vehicle_id, license_plate:o.plate, torque_specs:[] }; d.vehicles.push(veh); }
+      veh.oil_suggestion = r.suggestion; o._vehicleId = r.vehicle_id;
+      state.oilAsk[o.id] = 'done';
+    } else state.oilAsk[o.id] = { reason:r.reason||'unbekannt', message:r.message||'' };
+    const a = document.activeElement;
+    if(getSelectedOrder()===o && state.mainView==='auftraege' && !(a && /INPUT|TEXTAREA/.test(a.tagName))) renderDetail();
+    if(document.getElementById('vehicleModal')?.style.display==='flex' && state.vmOrderId===o.id) openVehicleModal(o);
+  });
+}
+async function aiOilAccept(o){
+  const v = aiVehicle(o); const sg = v && v.oil_suggestion; if(!sg) return;
+  const payload = { order_id:o.id, oil_capacity: sg.capacity_l ? `${oilLiter(sg.capacity_l)} l${sg.with_filter!==false ? ' mit Filter' : ''}` : '', oil_spec: oilSpecLabel(sg) };
+  const r = await tabletAction('vehicle_specs_save', payload);
+  if(!r || !r.vehicle_id){ showUpdateToast('Nicht gespeichert – bitte Verbindung prüfen.'); return; }
+  Object.assign(v, { oil_capacity:payload.oil_capacity, oil_spec:payload.oil_spec, specs_updated_by: state.currentUser ? state.currentUser.name : '', specs_updated_at:new Date().toISOString() });
+  showUpdateToast('Motoröl übernommen – gilt für dieses Fahrzeug.');
+  renderDetail();
+}
+function renderOilSuggestion(o, v){
+  if(oilConfirmed(v)) return '';
+  const sg = v && v.oil_suggestion;
+  const ask = state.oilAsk[o.id];
+  if(!sg){
+    if(ask==='loading') return `<div class="oil-sug loading">${iconSparkle}<div><b>Motoröl wird aus den Fahrzeugdaten ermittelt …</b><span>Marke, Modell, Motor und HSN/TSN werden ausgewertet.</span></div></div>`;
+    if(ask && ask.message) return `<div class="oil-sug muted">${iconInfo}<div><b>Kein Ölvorschlag</b><span>${escHtml(ask.message)}</span></div>${ask.reason!=='alex_off' && ask.reason!=='zu_wenig_daten' ? `<button type="button" class="btn small" data-oilrefresh="1">Erneut versuchen</button>` : ''}</div>`;
+    return '';
+  }
+  const conf = OIL_CONF[sg.confidence] || 'niedrig';
+  return `<div class="oil-sug conf-${conf}">
+    <div class="oil-sug-head">${iconSparkle}<b>Motoröl – KI-Vorschlag aus den Fahrzeugdaten</b><span class="oil-conf">Sicherheit: ${conf}</span></div>
+    <div class="oil-sug-grid">
+      ${sg.engine ? `<div><span>Erkannter Motor</span><b>${escHtml(sg.engine)}</b></div>` : ''}
+      <div><span>Füllmenge</span><b>${sg.capacity_l ? escHtml(oilCapLabel(sg)) : '<em>unbekannt</em>'}</b></div>
+      <div><span>Viskosität</span><b>${sg.viscosity ? escHtml(sg.viscosity) : '<em>unbekannt</em>'}</b></div>
+      <div><span>Freigabe / Spezifikation</span><b>${sg.spec ? escHtml(sg.spec) : '<em>unbekannt</em>'}</b></div>
+    </div>
+    ${sg.note ? `<p class="oil-note">${escHtml(sg.note)}</p>` : ''}
+    <p class="oil-warn">${iconWarn}<span>Vorschlag ohne Gewähr. Vor dem Befüllen mit der Herstellerangabe prüfen (Serviceheft, Betriebsanleitung oder Ölwegweiser des Ölherstellers) und den Ölstand am Messstab kontrollieren.</span></p>
+    <div class="df-actions"><button type="button" class="btn" data-oilrefresh="1">Neu ermitteln</button><button type="button" class="btn primary" data-oilaccept="1">${iconCheck} Geprüft – übernehmen</button></div>
+  </div>`;
+}
+
 /* ---- Eckdaten-Leiste direkt im Auftrag ---- */
 function renderVehicleFacts(o){
   if(!state.base44Data) return '';
@@ -7437,13 +7503,17 @@ function renderVehicleFacts(o){
   const defs = aiDefects(o);
   const red = defs.filter(d=>d.priority==='rot' && !['abgelehnt','erledigt'].includes(d.status)).length;
   const chips = [];
+  setTimeout(()=>aiOilAuto(o), 0);
+  const sg = v && v.oil_suggestion;
+  if(!oilConfirmed(v) && sg) chips.push(`<button type="button" class="vf-chip ki" data-aitab="fahrzeug">${iconOil}<span><small>Motoröl · KI-Vorschlag, bitte prüfen</small><b>${escHtml([oilCapLabel(sg), oilSpecLabel(sg)].filter(Boolean).join(' · '))}</b></span></button>`);
+  else if(!oilConfirmed(v) && state.oilAsk[o.id]==='loading') chips.push(`<button type="button" class="vf-chip ki" data-aitab="fahrzeug">${iconOil}<span><small>Motoröl</small><b>wird ermittelt …</b></span></button>`);
   if(v && (v.oil_capacity || v.oil_spec)) chips.push(`<button type="button" class="vf-chip" data-aitab="fahrzeug">${iconOil}<span><small>Motoröl</small><b>${escHtml([v.oil_capacity, v.oil_spec].filter(Boolean).join(' · '))}</b></span></button>`);
   if(v && (v.tire_pressure_front || v.tire_pressure_rear)) chips.push(`<button type="button" class="vf-chip" data-aitab="fahrzeug">${iconGauge}<span><small>Reifendruck</small><b>VA ${escHtml(aiBar(v.tire_pressure_front)||'–')} · HA ${escHtml(aiBar(v.tire_pressure_rear)||'–')}</b></span></button>`);
   if(v && (v.torque_specs||[]).length) chips.push(`<button type="button" class="vf-chip" data-aitab="fahrzeug">${iconTorque}<span><small>Anzugsmomente</small><b>${(v.torque_specs||[]).slice(0,2).map(t=>escHtml(`${t.part} ${t.value}`)).join(' · ')}${v.torque_specs.length>2?` · +${v.torque_specs.length-2}`:''}</b></span></button>`);
   if(hist.length) chips.push(`<button type="button" class="vf-chip" data-aitab="fahrzeug">${iconHistory}<span><small>Letzter Besuch</small><b>${escHtml([hist[0].date ? formatDateDE(hist[0].date) : '', hist[0].mileage!=null ? Number(hist[0].mileage).toLocaleString('de-DE')+' km' : ''].filter(Boolean).join(' · ') || '#'+hist[0].order_number)}</b></span></button>`);
   if(defs.length) chips.push(`<button type="button" class="vf-chip ${red?'red':''}" data-aitab="maengel">${iconWarn}<span><small>Zusatzmängel</small><b>${defs.length} erfasst${red?` · ${red} rot`:''}</b></span></button>`);
   const missing = !aiHasSpecs(v);
-  return `<div class="vf-strip">${chips.join('')}${missing ? `<button type="button" class="vf-chip add" data-aivedit="1">${iconPlus}<span><small>Fahrzeugdaten fehlen</small><b>Öl, Reifendruck, Anzugsmomente eintragen</b></span></button>` : ''}</div>`;
+  return `<div class="vf-strip">${chips.join('')}${missing ? `<button type="button" class="vf-chip add" data-aivedit="1">${iconPlus}<span><small>Fahrzeugdaten ${sg ? 'ergänzen' : 'fehlen'}</small><b>${sg ? 'Reifendruck, Anzugsmomente eintragen' : 'Öl, Reifendruck, Anzugsmomente eintragen'}</b></span></button>` : ''}</div>`;
 }
 
 /* ---- Reiter „Zusatzmängel“ ---- */
@@ -7686,8 +7756,9 @@ function renderVehiclePanel(o){
     </div>`;
   } else {
     const tq = (v && v.torque_specs) || [];
-    specs = `<div class="vd-grid">
-        ${field('Ölmenge', v && v.oil_capacity)}${field('Ölspezifikation', v && v.oil_spec)}
+    setTimeout(()=>aiOilAuto(o), 0);
+    specs = `${renderOilSuggestion(o, v)}<div class="vd-grid">
+        ${(n=>n ? `<div class="vd-field"><span>Ölmenge</span><b><em>${n}</em></b></div><div class="vd-field"><span>Ölspezifikation</span><b><em>${n}</em></b></div>` : field('Ölmenge', v && v.oil_capacity) + field('Ölspezifikation', v && v.oil_spec))(!oilConfirmed(v) && v && v.oil_suggestion ? 'noch nicht bestätigt – Vorschlag oben prüfen' : '')}
         ${field('Reifendruck VA', v && aiBar(v.tire_pressure_front))}${field('Reifendruck HA', v && aiBar(v.tire_pressure_rear))}
       </div>
       <div class="vd-block"><span class="vd-sub">Wartungsvorgaben Hersteller</span>${v && v.maintenance_specs ? `<p class="vd-text">${escHtml(v.maintenance_specs)}</p>` : '<p class="vd-text muted">Nicht hinterlegt.</p>'}</div>
@@ -7747,6 +7818,8 @@ document.addEventListener('click', e=>{
       maintenance_specs:v.maintenance_specs||'', torque_specs:(v.torque_specs&&v.torque_specs.length ? v.torque_specs : [{part:'Radschrauben',value:''}]).map(x=>({ ...x })) };
     state.detailTab = 'fahrzeug'; renderDetail(); return;
   }
+  if(t.closest('[data-oilaccept]')){ aiOilAccept(o); return; }
+  if(t.closest('[data-oilrefresh]')){ const v = aiVehicle(o); if(v) v.oil_suggestion = null; delete state.oilAsk[o.id]; aiOilAuto(o, true); renderTabPanel(); return; }
   if(t.closest('[data-vdcancel]')){ state.vehicleEdit = null; renderTabPanel(); return; }
   if(t.closest('[data-vdsave]')){ vdSave(o); return; }
   if(t.closest('[data-vdtorqueadd]')){ vdCapture(); state.vehicleEdit.torque_specs.push({ part:'', value:'' }); renderTabPanel(); return; }
