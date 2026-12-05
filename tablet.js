@@ -281,7 +281,7 @@ async function resumeSession(){
   outboxSessionChanged();
   return true;
 }
-const ACTION_LABELS = { tire_photo:'Reifenfoto', tire_scan:'Reifenscan', task_update:'Aufgabe', worktime_start:'Zeiterfassung', worktime_stop:'Zeiterfassung', media_upload:'Foto', note_add:'Notiz', order_complete:'Auftragsabschluss' };
+const ACTION_LABELS = { defect_save:'Zusatzmangel', defect_delete:'Zusatzmangel', defect_request_approval:'Kundenfreigabe', vehicle_specs_save:'Fahrzeugdaten', tire_photo:'Reifenfoto', tire_scan:'Reifenscan', task_update:'Aufgabe', worktime_start:'Zeiterfassung', worktime_stop:'Zeiterfassung', media_upload:'Foto', note_add:'Notiz', order_complete:'Auftragsabschluss' };
 async function tabletAction(action, payload){
   if(state.writeSupported === false) return null;
   if(!state.sessionToken) return null;
@@ -310,6 +310,11 @@ async function tabletAction(action, payload){
       return null;
     }
     const functionMissing = res.status===404 && /not found or not deployed/i.test(String(data.message||data.detail||''));
+    // neue Funktionen, die der Server noch nicht kennt, dürfen das Speichern insgesamt nicht abschalten
+    if(data.error==='unknown_action' && ['defect_save','defect_delete','defect_request_approval','vehicle_specs_save'].includes(action)){
+      showUpdateToast(`${ACTION_LABELS[action]||action}: Funktion wird gerade freigeschaltet – bitte in ein paar Minuten erneut versuchen.`);
+      return null;
+    }
     if(functionMissing || data.error==='unknown_action'){
       if(state.writeSupported !== false){
         state.writeSupported = false;
@@ -424,6 +429,7 @@ function b44MapOrder(o, allTasks, demoImageByBrand){
   }));
   const mapped = {
     id: o.id,
+    _vehicleId: o.vehicle_id || null,
     orderNumber: o.order_number || o.id,
     vehicle: `${o.vehicle_brand||''} ${o.vehicle_model||''}`.trim(),
     plate: o.license_plate || '–',
@@ -1082,7 +1088,7 @@ async function setVehiclePhoto(o, file){
 const HELP_TEXTS = {
   berichtsheft:{ t:'Dein Berichtsheft.', d:'Hier öffnest du dein Online-Berichtsheft und findest alle Aufgaben, die du diese Woche erledigt hast – als Vorlage zum Eintragen.', li:['„Meine Tätigkeiten“ zeigt deine erledigten Aufgaben pro Tag.','„Woche kopieren“ und in der Lernwelt einfügen.','Berichtsheft regelmäßig führen – dein Ausbilder zeichnet es ab.'] },
   dashboard:{ t:'Dein Tag auf einen Blick.', d:'Erledigte Aufgaben, deine Arbeitszeit und die nächsten Termine.', li:['Die Zahlen aktualisieren sich automatisch alle 30 Sekunden.','Tippe auf einen Termin, um den Auftrag zu öffnen.'] },
-  auftraege:{ t:'Deine Aufträge.', d:'Links die Aufträge nach Status, rechts alle Details zum ausgewählten Fahrzeug.', li:['Aufgabe antippen und „Start“ drücken – die Zeit läuft bis „Fertig“ oder „Pause“.','Fotos und Sprachbericht hängst du direkt an die Aufgabe.','Sprachsteuerung: Mikrofon unten rechts antippen und z. B. „Ölwechsel abgehakt“ oder „Audi R8 fertig“ sagen – oder in den Einstellungen „Freihändig“ einschalten und „Hey Alex, …“ sagen.','„Auftrag abschließen“ geht erst, wenn die Checkliste komplett ist – danach wird der Kunde automatisch informiert.'], tip:'Tipp: Unten rechts findest du Schnellnotizen und ALEX für Technikfragen.' },
+  auftraege:{ t:'Deine Aufträge.', d:'Links die Aufträge nach Status, rechts alle Details zum ausgewählten Fahrzeug.', li:['Aufgabe antippen und „Start“ drücken – die Zeit läuft bis „Fertig“ oder „Pause“.','Fotos und Sprachbericht hängst du direkt an die Aufgabe.','Sprachsteuerung: Mikrofon unten rechts antippen und z. B. „Ölwechsel abgehakt“ oder „Audi R8 fertig“ sagen – oder in den Einstellungen „Freihändig“ einschalten und „Hey Alex, …“ sagen.','„Auftrag abschließen“ geht erst, wenn die Checkliste komplett ist – danach wird der Kunde automatisch informiert.','Öl, Reifendruck und Anzugsmomente stehen direkt über den Reitern. Unter „Zusatzmängel“ erfasst du Mängel und forderst die Kundenfreigabe an.'], tip:'Tipp: Unten rechts findest du Schnellnotizen und ALEX für Technikfragen.' },
   alle:{ t:'Alle Aufträge der Werkstatt.', d:'Status und Fortschritt jedes Fahrzeugs, das gerade in der Werkstatt ist.', li:['Tippe auf eine Zeile, um den Auftrag zu öffnen.'] },
   hebebuehnen:{ t:'Hebebühnen.', d:'Welche Bühne belegt, frei oder außer Betrieb ist.', li:['Die Belegung wird im AutoLeitwerk-Dashboard zugewiesen.','Tippe auf eine belegte Bühne, um den Auftrag zu öffnen.'] },
   termine:{ t:'Termine.', d:'Fahrzeugannahmen und Übergaben für heute und morgen.', li:['Online-Buchungen der Kunden erscheinen hier automatisch.'] },
@@ -2891,11 +2897,16 @@ function renderDetail(){
       </div>
       ` : ''}
 
+      ${renderVehicleFacts(o)}
+
       ${renderRecommendationCard(o)}
 
       <div class="tabs">
         <div class="tab ${state.detailTab==='aufgaben'?'active':''}" data-dtab="aufgaben">${iconTasks} Aufgaben</div>
         <div class="tab ${state.detailTab==='checkliste'?'active':''}" data-dtab="checkliste">${iconCheckSquare} Checkliste</div>
+        <div class="tab ${state.detailTab==='maengel'?'active':''}" data-dtab="maengel">${iconWarn} Zusatzmängel${(n=>n?` <span class="tab-count ${aiDefects(o).some(d=>d.priority==='rot')?'red':''}">${n}</span>`:'')(aiDefects(o).length)}</div>
+        <div class="tab ${state.detailTab==='fotos'?'active':''}" data-dtab="fotos">${iconCamera} Fotos${(n=>n?` <span class="tab-count">${n}</span>`:'')(aiPhotoCount(o))}</div>
+        <div class="tab ${state.detailTab==='fahrzeug'?'active':''}" data-dtab="fahrzeug">${iconCar} Fahrzeug</div>
         <div class="tab ${state.detailTab==='reifen'?'active':''}" data-dtab="reifen">${iconTire} Reifenscan</div>
         ${PILOT_HIDE_DEMO ? '' : `<div class="tab ${state.detailTab==='teile'?'active':''}" data-dtab="teile">${iconBox} Teile &amp; Material</div>
         <div class="tab ${state.detailTab==='dokumente'?'active':''}" data-dtab="dokumente">${iconFolder} Dokumente</div>
@@ -2912,6 +2923,9 @@ function renderTabPanel(){
   const o = getSelectedOrder();
   const el = document.getElementById('tabPanel');
   if(state.detailTab==='reifen'){ el.innerHTML = renderTireScanPanel(o); return; }
+  if(state.detailTab==='maengel'){ el.innerHTML = renderDefectsPanel(o); return; }
+  if(state.detailTab==='fotos'){ el.innerHTML = renderPhotosPanel(o); return; }
+  if(state.detailTab==='fahrzeug'){ el.innerHTML = renderVehiclePanel(o); return; }
   if(state.detailTab==='aufgaben'){
     const done = o.tasks.filter(t=>t.status==='done').length;
     const selectedTask = o.tasks.find(t=>t.id===state.selectedTaskId) || o.tasks[0];
@@ -7374,6 +7388,390 @@ function openStampSheet(gross, brk){
     showUpdateToast(c ? `Gehen gestempelt – heute ${hm(c.duration_minutes)} Std. (Pause ${c.break_minutes} Min.).` : 'Gehen gestempelt.');
   };
 }
+
+/* ---------- Zusatzmängel, Fotos und Fahrzeugdaten im Auftrag (12/2026) ----------
+   Alles, was der Mechaniker für die Arbeit braucht, direkt im Auftrag: Eckdaten-Leiste (Öl, Reifendruck,
+   Anzugsmomente, letzter Besuch) und die Reiter „Zusatzmängel“, „Fotos“, „Fahrzeug“.
+   Fahrzeugdaten kommen nur aus dem, was die Werkstatt eingetragen hat – nichts wird geschätzt oder erfunden. */
+const iconPrio = svg('<path d="M4 22V4"/><path d="M4 4h12l-2 4 2 4H4"/>');
+const iconOil = svg('<path d="M12 3c3 4 6 7.5 6 11a6 6 0 0 1-12 0c0-3.5 3-7 6-11z"/>');
+const iconGauge = svg('<path d="M12 14l4-4"/><path d="M3.3 17a9 9 0 1 1 17.4 0"/>');
+const iconSend = svg('<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/>');
+const iconTorque = svg('<path d="M21 12a9 9 0 1 1-3-6.7"/><polyline points="21 3 21 9 15 9"/>');
+const DEFECT_PRIO_UI = {
+  rot:   { label:'Rot',  sub:'Sofort – sicherheitsrelevant' },
+  gelb:  { label:'Gelb', sub:'Bald erforderlich' },
+  gruen: { label:'Grün', sub:'Beobachten' },
+};
+const DEFECT_STATUS_UI = {
+  erfasst:            { label:'Erfasst', cls:'gray' },
+  freigabe_angefragt: { label:'Wartet auf Kundenfreigabe', cls:'amber' },
+  rueckruf:           { label:'Kunde bittet um Rückruf', cls:'amber' },
+  freigegeben:        { label:'Vom Kunden freigegeben', cls:'green' },
+  abgelehnt:          { label:'Vom Kunden abgelehnt', cls:'red' },
+  erledigt:           { label:'Erledigt', cls:'green' },
+};
+const DEFECT_SUGGEST = ['Bremsbeläge verschlissen','Bremsscheiben verschlissen','Reifen Profil unter 3 mm','Stoßdämpfer undicht','Ölverlust Motor','Spurstangenkopf ausgeschlagen','Wischerblätter rissig','Batterie schwach','Beleuchtung defekt','Abgasanlage undicht'];
+state.defectForm = null;      // { orderId, id, title, description, priority, cost, voice, photos:[{url}|{dataUrl,pending}] }
+state.defectConfirm = null;   // defect_id, für den „Kundenfreigabe anfordern“ gerade bestätigt wird
+state.vehicleEdit = null;     // { orderId, oil_capacity, …, torque_specs:[{part,value}] }
+state.localOrderPhotos = state.localOrderPhotos || {}; // orderId → [{ dataUrl, url }]
+
+const aiKey = p => String(p||'').toUpperCase().replace(/[^A-Z0-9ÄÖÜ]/g,'');
+function aiData(){ return state.base44Data || {}; }
+function aiVehicle(o){
+  const list = Array.isArray(aiData().vehicles) ? aiData().vehicles : [];
+  return (o._vehicleId && list.find(v=>v.id===o._vehicleId)) || list.find(v=>aiKey(v.license_plate) && aiKey(v.license_plate)===aiKey(o.plate)) || null;
+}
+function aiHistory(o){ const h = (aiData().service_history||[]).find(x=>x.order_id===o.id); return h ? h.items : []; }
+function aiDefects(o){ return (aiData().defects||[]).filter(d=>d.order_id===o.id); }
+function aiEuro(n){ return n==null || n==='' ? '' : Number(n).toLocaleString('de-DE', { style:'currency', currency:'EUR' }); }
+function aiBar(v){ const s = String(v||'').trim(); return !s ? '' : /bar/i.test(s) ? s : s + ' bar'; }
+function aiHasSpecs(v){ return !!(v && (v.oil_capacity || v.oil_spec || v.tire_pressure_front || v.tire_pressure_rear || v.maintenance_specs || (v.torque_specs||[]).length)); }
+
+/* ---- Eckdaten-Leiste direkt im Auftrag ---- */
+function renderVehicleFacts(o){
+  if(!state.base44Data) return '';
+  const v = aiVehicle(o);
+  const hist = aiHistory(o);
+  const defs = aiDefects(o);
+  const red = defs.filter(d=>d.priority==='rot' && !['abgelehnt','erledigt'].includes(d.status)).length;
+  const chips = [];
+  if(v && (v.oil_capacity || v.oil_spec)) chips.push(`<button type="button" class="vf-chip" data-aitab="fahrzeug">${iconOil}<span><small>Motoröl</small><b>${escHtml([v.oil_capacity, v.oil_spec].filter(Boolean).join(' · '))}</b></span></button>`);
+  if(v && (v.tire_pressure_front || v.tire_pressure_rear)) chips.push(`<button type="button" class="vf-chip" data-aitab="fahrzeug">${iconGauge}<span><small>Reifendruck</small><b>VA ${escHtml(aiBar(v.tire_pressure_front)||'–')} · HA ${escHtml(aiBar(v.tire_pressure_rear)||'–')}</b></span></button>`);
+  if(v && (v.torque_specs||[]).length) chips.push(`<button type="button" class="vf-chip" data-aitab="fahrzeug">${iconTorque}<span><small>Anzugsmomente</small><b>${(v.torque_specs||[]).slice(0,2).map(t=>escHtml(`${t.part} ${t.value}`)).join(' · ')}${v.torque_specs.length>2?` · +${v.torque_specs.length-2}`:''}</b></span></button>`);
+  if(hist.length) chips.push(`<button type="button" class="vf-chip" data-aitab="fahrzeug">${iconHistory}<span><small>Letzter Besuch</small><b>${escHtml([hist[0].date ? formatDateDE(hist[0].date) : '', hist[0].mileage!=null ? Number(hist[0].mileage).toLocaleString('de-DE')+' km' : ''].filter(Boolean).join(' · ') || '#'+hist[0].order_number)}</b></span></button>`);
+  if(defs.length) chips.push(`<button type="button" class="vf-chip ${red?'red':''}" data-aitab="maengel">${iconWarn}<span><small>Zusatzmängel</small><b>${defs.length} erfasst${red?` · ${red} rot`:''}</b></span></button>`);
+  const missing = !aiHasSpecs(v);
+  return `<div class="vf-strip">${chips.join('')}${missing ? `<button type="button" class="vf-chip add" data-aivedit="1">${iconPlus}<span><small>Fahrzeugdaten fehlen</small><b>Öl, Reifendruck, Anzugsmomente eintragen</b></span></button>` : ''}</div>`;
+}
+
+/* ---- Reiter „Zusatzmängel“ ---- */
+function renderDefectsPanel(o){
+  const f = state.defectForm && state.defectForm.orderId===o.id ? state.defectForm : null;
+  const list = aiDefects(o);
+  const head = `<div class="ai-head"><div><b>Zusatzmängel</b><span>Mängel, die bei der Arbeit auffallen: erfassen, Priorität setzen, Kosten schätzen und die Freigabe beim Kunden anfordern.</span></div>
+    ${f ? '' : `<button type="button" class="btn primary" data-dfnew="1">${iconPlus} Mangel erfassen</button>`}</div>`;
+  if(f) return head + renderDefectForm(o, f);
+  if(!list.length) return head + `<div class="ai-empty">${iconCheckCircle}<b>Noch keine Zusatzmängel</b><span>Fällt dir etwas auf, tippe auf „Mangel erfassen“.</span></div>`;
+  return head + `<div class="df-list">${list.map(d=>renderDefectCard(o, d)).join('')}</div>`;
+}
+function renderDefectCard(o, d){
+  const st = DEFECT_STATUS_UI[d.status] || DEFECT_STATUS_UI.erfasst;
+  const pr = DEFECT_PRIO_UI[d.priority] || DEFECT_PRIO_UI.gelb;
+  const editable = d.status==='erfasst';
+  const confirm = state.defectConfirm===d.id;
+  const canMail = !!(o.email && o.hasPortal);
+  return `<div class="df-card prio-${escHtml(d.priority)}">
+    <div class="df-top">
+      <span class="df-prio prio-${escHtml(d.priority)}">${iconPrio}${pr.label}</span>
+      <b class="df-title">${escHtml(d.title)}</b>
+      <span class="df-status ${st.cls}">${st.label}</span>
+    </div>
+    ${d.description ? `<p class="df-desc">${escHtml(d.description)}</p>` : ''}
+    ${d.voice_note ? `<p class="df-voice">${iconMic}<span>„${escHtml(d.voice_note)}“</span></p>` : ''}
+    ${(d.photo_urls||[]).length ? `<div class="df-photos">${d.photo_urls.map(u=>`<img src="${escHtml(u)}" alt="Foto zum Mangel" loading="lazy" data-photoview="${escHtml(u)}">`).join('')}</div>` : ''}
+    <div class="df-meta">
+      <span>${d.estimated_cost!=null ? `Kostenschätzung <b>${aiEuro(d.estimated_cost)}</b>` : '<em>Noch keine Kostenschätzung</em>'}</span>
+      <span>${escHtml([d.created_by_name, d.created_date ? formatDateTimeDE(d.created_date) : ''].filter(Boolean).join(' · '))}</span>
+    </div>
+    ${confirm ? `<div class="df-confirm">
+        <p><b>Kundenfreigabe anfordern?</b> ${escHtml(d.title)} · ${aiEuro(d.estimated_cost)}. ${o.hasPortal ? 'Der Kunde sieht die Anfrage im Kundenportal und kann dort freigeben oder ablehnen.' : 'Für diesen Auftrag gibt es kein Kundenportal – das Büro sieht die Anfrage unter „Freigaben“ und holt sie telefonisch ein.'}</p>
+        ${canMail ? `<label class="df-mail"><input type="checkbox" id="dfNotify" checked> Kunde per E-Mail informieren (${escHtml(o.email)})</label>` : ''}
+        <div class="df-actions"><button type="button" class="btn" data-dfconfirm="">Abbrechen</button><button type="button" class="btn primary" data-dfrequest="${escHtml(d.id)}">${iconCheck} Ja, Freigabe anfordern</button></div>
+      </div>`
+    : editable ? `<div class="df-actions">
+        <button type="button" class="btn small" data-dfdelete="${escHtml(d.id)}">${iconTrash} Löschen</button>
+        <button type="button" class="btn small" data-dfedit="${escHtml(d.id)}">Bearbeiten</button>
+        <button type="button" class="btn small primary" data-dfconfirm="${escHtml(d.id)}">${iconSend} Kundenfreigabe anfordern</button>
+      </div>`
+    : d.status==='freigegeben' ? `<div class="df-note ok">Freigegeben${d.customer_response_date ? ' am ' + escHtml(formatDateTimeDE(d.customer_response_date)) : ''} – bitte mit dem Büro einplanen.</div>`
+    : d.status==='abgelehnt' ? `<div class="df-note">Der Kunde hat abgelehnt. Bitte im Abschluss dokumentieren.</div>` : ''}
+  </div>`;
+}
+function renderDefectForm(o, f){
+  return `<div class="df-form" id="dfForm">
+    <label class="ai-lbl" for="dfTitle">Mangel</label>
+    <input class="ai-input" id="dfTitle" data-dffield="title" maxlength="120" placeholder="z. B. Bremsscheiben hinten verschlissen" value="${escHtml(f.title||'')}">
+    <div class="df-suggest">${DEFECT_SUGGEST.map(s=>`<button type="button" data-dfsuggest="${escHtml(s)}">${escHtml(s)}</button>`).join('')}</div>
+    <span class="ai-lbl">Priorität</span>
+    <div class="df-prio-pick">${Object.entries(DEFECT_PRIO_UI).map(([k,p])=>`<button type="button" class="prio-${k} ${f.priority===k?'on':''}" data-dfprio="${k}"><i></i><b>${p.label}</b><span>${p.sub}</span></button>`).join('')}</div>
+    <label class="ai-lbl" for="dfDesc">Beschreibung</label>
+    <textarea class="ai-input" id="dfDesc" data-dffield="description" rows="3" maxlength="2000" placeholder="Was ist aufgefallen? Messwerte, Lage, Zustand …">${escHtml(f.description||'')}</textarea>
+    <div class="df-voicebox">
+      <button type="button" class="df-mic ${state.dfRecording?'rec':''}" data-dfvoice="1">${iconMic} ${state.dfRecording ? 'Aufnahme beenden' : 'Sprachnotiz aufnehmen'}</button>
+      <textarea class="ai-input" id="dfVoice" data-dffield="voice" rows="2" maxlength="2000" placeholder="Sprachnotiz erscheint hier – oder tippen">${escHtml(f.voice||'')}</textarea>
+    </div>
+    ${state.dfVoiceError ? `<div class="df-note">${escHtml(state.dfVoiceError)}</div>` : ''}
+    <label class="ai-lbl" for="dfCost">Kostenschätzung (brutto, €)</label>
+    <input class="ai-input cost" id="dfCost" data-dffield="cost" inputmode="decimal" placeholder="z. B. 289,50" value="${escHtml(f.cost||'')}">
+    <span class="ai-lbl">Fotos</span>
+    <div class="df-photos edit">
+      ${(f.photos||[]).map((p,i)=>`<div class="df-ph"><img src="${escHtml(p.url||p.dataUrl)}" alt="Foto ${i+1}">${p.pending?'<span class="df-ph-wait">lädt …</span>':''}<button type="button" data-dfphotodel="${i}" aria-label="Foto entfernen">${iconClose}</button></div>`).join('')}
+      ${(f.photos||[]).length < 12 ? `<button type="button" class="df-ph-add" data-dfphoto="camera">${iconCamera}<span>Foto</span></button><button type="button" class="df-ph-add" data-dfphoto="gallery">${iconFolder}<span>Galerie</span></button>` : ''}
+    </div>
+    <div class="df-actions form">
+      <button type="button" class="btn" data-dfcancel="1">Abbrechen</button>
+      <button type="button" class="btn" data-dfsave="draft" ${state.dfBusy?'disabled':''}>Speichern</button>
+      <button type="button" class="btn primary" data-dfsave="request" ${state.dfBusy?'disabled':''}>${iconSend} Speichern &amp; Freigabe anfordern</button>
+    </div>
+  </div>`;
+}
+function dfCapture(){
+  const f = state.defectForm; if(!f) return;
+  document.querySelectorAll('#dfForm [data-dffield]').forEach(el=>{ f[el.dataset.dffield] = el.value; });
+}
+function dfParseCost(v){
+  const s = String(v||'').trim().replace(/€/g,'').replace(/\s/g,'');
+  if(!s) return null;
+  const n = Number(s.includes(',') ? s.replace(/\./g,'').replace(',','.') : s);
+  return Number.isFinite(n) && n>=0 ? Math.round(n*100)/100 : NaN;
+}
+function aiPickFile(capture, multiple, onFiles){
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*'; if(capture) inp.setAttribute('capture','environment'); if(multiple) inp.multiple = true;
+  inp.style.display = 'none';
+  inp.addEventListener('change', ()=>{ if(inp.files && inp.files.length) onFiles(Array.from(inp.files)); inp.remove(); });
+  document.body.appendChild(inp); inp.click();
+}
+// Foto hochladen (läuft über die Warteschlange – ohne Netz wird nachgereicht)
+async function aiUploadPhoto(o, dataUrl, caption, taskId){
+  const r = await tabletAction('media_upload', { order_id:o.id, task_id: taskId || null, data_url:dataUrl, caption, filename:`auftrag-${o.orderNumber}-${Date.now()}.jpg` });
+  return r && r.file_url ? r.file_url : null;
+}
+function dfAddPhotos(o, files){
+  const f = state.defectForm; if(!f) return;
+  dfCapture();
+  files.slice(0, 12 - f.photos.length).forEach(async file=>{
+    let dataUrl;
+    try{ dataUrl = await compressImage(file, 1600, 0.82); }catch(_){ showUpdateToast('Foto konnte nicht verarbeitet werden.'); return; }
+    const p = { dataUrl, pending:true };
+    p.promise = aiUploadPhoto(o, dataUrl, 'Zusatzmangel: ' + (f.title || 'ohne Titel')).then(url=>{ p.pending = false; p.url = url; if(state.detailTab==='maengel'){ dfCapture(); renderTabPanel(); } return url; });
+    f.photos.push(p);
+    if(state.detailTab==='maengel') renderTabPanel();
+  });
+}
+async function dfSave(o, mode){
+  const f = state.defectForm; if(!f || state.dfBusy) return;
+  dfCapture();
+  const title = String(f.title||'').trim();
+  if(!title){ showUpdateToast('Bitte den Mangel kurz benennen.'); document.getElementById('dfTitle')?.focus(); return; }
+  const cost = dfParseCost(f.cost);
+  if(Number.isNaN(cost)){ showUpdateToast('Kostenschätzung bitte als Betrag eingeben, z. B. 289,50.'); return; }
+  if(mode==='request' && !(cost>0)){ showUpdateToast('Für die Kundenfreigabe bitte eine Kostenschätzung eintragen.'); document.getElementById('dfCost')?.focus(); return; }
+  state.dfBusy = true; renderTabPanel();
+  try{
+    // auf laufende Foto-Uploads warten (max. 20 s), sonst ohne die noch fehlenden Fotos speichern
+    const waits = f.photos.filter(p=>p.pending && p.promise).map(p=>p.promise);
+    if(waits.length) await Promise.race([Promise.all(waits), new Promise(r=>setTimeout(r, 20000))]);
+    const photo_urls = f.photos.map(p=>p.url).filter(Boolean);
+    const payload = { order_id:o.id, title, description:String(f.description||'').trim(), priority:f.priority||'gelb', voice_note:String(f.voice||'').trim(), estimated_cost:cost, photo_urls };
+    if(f.id) payload.defect_id = f.id;
+    const r = await tabletAction('defect_save', payload);
+    if(!r || !r.defect_id){ showUpdateToast('Mangel nicht gespeichert – bitte Verbindung prüfen und erneut versuchen.'); return; }
+    const d = aiData(); d.defects = Array.isArray(d.defects) ? d.defects : [];
+    const rec = { id:r.defect_id, order_id:o.id, title, description:payload.description, priority:payload.priority, voice_note:payload.voice_note, estimated_cost:cost, photo_urls,
+      status:'erfasst', created_by_name: state.currentUser ? state.currentUser.name : '', created_date: new Date().toISOString() };
+    const i = d.defects.findIndex(x=>x.id===rec.id);
+    if(i>=0) d.defects[i] = { ...d.defects[i], ...rec, created_date: d.defects[i].created_date || rec.created_date }; else d.defects.push(rec);
+    state.defectForm = null;
+    if(f.photos.some(p=>p.pending)) showUpdateToast('Mangel gespeichert. Ein Foto lädt noch – es erscheint unter „Fotos“.');
+    if(mode==='request') await dfRequest(o, rec.id, true);
+    else showUpdateToast('Mangel gespeichert.');
+  } finally {
+    state.dfBusy = false; renderDetail();
+  }
+}
+async function dfRequest(o, id, notify){
+  const r = await tabletAction('defect_request_approval', { defect_id:id, notify_customer: notify!==false });
+  if(!r || !r.ok){ showUpdateToast('Freigabe nicht angefordert – bitte erneut versuchen.'); return; }
+  const d = (aiData().defects||[]).find(x=>x.id===id); if(d){ d.status = 'freigabe_angefragt'; d.approval_id = r.approval_id; }
+  state.defectConfirm = null;
+  showUpdateToast(r.customer_notified ? 'Freigabe angefordert – der Kunde wurde per E-Mail informiert.' : r.has_portal ? 'Freigabe angefordert – sichtbar im Kundenportal und im Büro.' : 'Freigabe angefordert – das Büro holt sie beim Kunden ein.');
+}
+function dfToggleVoice(){
+  state.dfVoiceError = null;
+  if(state.dfRecording && state.dfRec){ try{ state.dfRec.stop(); }catch(_){} return; }
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!window.isSecureContext || !Rec){ state.dfVoiceError = 'Spracherkennung ist hier nicht verfügbar – bitte die Notiz tippen.'; renderTabPanel(); return; }
+  dfCapture();
+  try{ vcSuspend(); }catch(_){}
+  const rec = new Rec(); rec.lang='de-DE'; rec.continuous=true; rec.interimResults=false;
+  const parts = [];
+  state.dfRec = rec; state.dfRecording = true; renderTabPanel();
+  const stopTimer = setTimeout(()=>{ try{ rec.stop(); }catch(_){} }, 90000);
+  const finish = (err)=>{
+    if(state.dfRec !== rec) return;
+    clearTimeout(stopTimer);
+    state.dfRec = null; state.dfRecording = false;
+    try{ vcResume(); }catch(_){}
+    const text = parts.join(' ').trim();
+    if(text && state.defectForm){ dfCapture(); state.defectForm.voice = [state.defectForm.voice, text].filter(Boolean).join(' '); }
+    else if(err && err!=='aborted') state.dfVoiceError = err==='not-allowed' ? 'Mikrofon-Zugriff wurde nicht erlaubt.' : err==='no-speech' ? 'Keine Sprache erkannt – bitte erneut versuchen.' : 'Spracherkennung fehlgeschlagen – bitte die Notiz tippen.';
+    if(state.detailTab==='maengel') renderTabPanel();
+  };
+  rec.onresult = ev=>{ for(let i=ev.resultIndex;i<ev.results.length;i++) if(ev.results[i].isFinal) parts.push(ev.results[i][0].transcript); };
+  rec.onerror = ev=>finish(ev && ev.error);
+  rec.onend = ()=>finish();
+  try{ rec.start(); }catch(_){ finish('start'); }
+}
+
+/* ---- Reiter „Fotos“: alle Fotos des Auftrags an einem Ort ---- */
+function aiOrderPhotos(o){
+  const groups = [];
+  const add = (name, url, extra) => { if(!url) return; let g = groups.find(x=>x.name===name); if(!g){ g = { name, items:[] }; groups.push(g); } if(!g.items.some(i=>i.url===url)) g.items.push({ url, ...(extra||{}) }); };
+  if(hasRealVehiclePhoto(o)) add('Fahrzeug', o.image);
+  const taskIds = new Set(o.tasks.map(t=>t.id));
+  o.tasks.forEach(t=>(t.photos||[]).forEach(u=>add(t.title || 'Aufgabe', u)));
+  const media = (aiData().task_media||[]).filter(m=>m.order_id===o.id);
+  media.forEach(m=>{
+    if(m.task_id && taskIds.has(m.task_id)) return; // schon über die Aufgabe drin
+    add(/^Zusatzmangel/i.test(m.caption||'') ? 'Zusatzmängel' : 'Allgemein', m.file_url);
+  });
+  (state.localOrderPhotos[o.id]||[]).forEach(p=>{ if(!media.some(m=>m.file_url===p.url)) add('Allgemein', p.url || p.dataUrl, { pending: !p.url }); });
+  return groups;
+}
+function aiPhotoCount(o){ return aiOrderPhotos(o).reduce((s,g)=>s+g.items.length,0); }
+function renderPhotosPanel(o){
+  const groups = aiOrderPhotos(o);
+  const head = `<div class="ai-head"><div><b>Fotos zum Auftrag</b><span>Alle Fotos an einem Ort – aus den Aufgaben, den Zusatzmängeln und allgemeine Fotos.</span></div>
+    <div class="ai-head-btns"><button type="button" class="btn" data-aiphoto="gallery">${iconFolder} Galerie</button><button type="button" class="btn primary" data-aiphoto="camera">${iconCamera} Foto aufnehmen</button></div></div>`;
+  if(!groups.length) return head + `<div class="ai-empty">${iconCamera}<b>Noch keine Fotos</b><span>Fotos aus Aufgaben und Zusatzmängeln erscheinen automatisch hier.</span></div>`;
+  return head + groups.map(g=>`<div class="ph-group"><div class="ph-group-head"><b>${escHtml(g.name)}</b><span>${g.items.length}</span></div>
+    <div class="ph-grid">${g.items.map(p=>`<button type="button" class="ph-item" data-photoview="${escHtml(p.url)}"><img src="${escHtml(p.url)}" alt="${escHtml(g.name)}" loading="lazy">${p.pending?'<span class="df-ph-wait">lädt …</span>':''}</button>`).join('')}</div></div>`).join('');
+}
+function aiAddOrderPhotos(o, files){
+  files.forEach(async file=>{
+    let dataUrl;
+    try{ dataUrl = await compressImage(file, 1600, 0.82); }catch(_){ showUpdateToast('Foto konnte nicht verarbeitet werden.'); return; }
+    const list = state.localOrderPhotos[o.id] = state.localOrderPhotos[o.id] || [];
+    const p = { dataUrl, url:null }; list.push(p);
+    if(state.detailTab==='fotos') renderTabPanel();
+    const url = await aiUploadPhoto(o, dataUrl, 'Auftrag');
+    if(url){ p.url = url; const d = aiData(); if(Array.isArray(d.task_media) && !d.task_media.some(m=>m.file_url===url)) d.task_media.push({ order_id:o.id, task_id:null, caption:'Auftrag', file_url:url, created_date:new Date().toISOString() }); }
+    if(state.detailTab==='fotos' && getSelectedOrder()===o) renderTabPanel();
+  });
+}
+function aiOpenPhoto(url){
+  const ov = document.createElement('div');
+  ov.className = 'ph-viewer'; ov.setAttribute('role','dialog'); ov.setAttribute('aria-label','Foto');
+  ov.innerHTML = `<img src="${escHtml(url)}" alt="Foto"><button type="button" aria-label="Schließen">${iconClose}</button>`;
+  ov.addEventListener('click', ()=>ov.remove());
+  document.body.appendChild(ov);
+}
+
+/* ---- Reiter „Fahrzeug“: Arbeitsdaten, Wartungsvorgaben, Anzugsmomente, Servicehistorie ---- */
+function renderVehiclePanel(o){
+  const v = aiVehicle(o);
+  const e = state.vehicleEdit && state.vehicleEdit.orderId===o.id ? state.vehicleEdit : null;
+  const hist = aiHistory(o);
+  const field = (lbl, val) => `<div class="vd-field"><span>${lbl}</span><b>${val ? escHtml(val) : '<em>nicht hinterlegt</em>'}</b></div>`;
+  const head = `<div class="ai-head"><div><b>Fahrzeugdaten</b><span>${v && v.specs_updated_at ? `Zuletzt geändert von ${escHtml(v.specs_updated_by||'–')} am ${escHtml(formatDateTimeDE(v.specs_updated_at))}` : 'Werte aus den Herstellerdaten eintragen – sie gelten für dieses Fahrzeug auch bei künftigen Aufträgen.'}</span></div>
+    ${e ? '' : `<button type="button" class="btn" data-aivedit="1">${aiHasSpecs(v) ? 'Bearbeiten' : `${iconPlus} Eintragen`}</button>`}</div>`;
+  let specs;
+  if(e){
+    specs = `<div class="vd-form" id="vdForm">
+      <div class="vd-grid">
+        <label><span>Ölmenge</span><input class="ai-input" data-vdfield="oil_capacity" maxlength="80" placeholder="z. B. 4,3 l mit Filter" value="${escHtml(e.oil_capacity||'')}"></label>
+        <label><span>Ölspezifikation</span><input class="ai-input" data-vdfield="oil_spec" maxlength="80" placeholder="z. B. 5W-30 VW 504 00" value="${escHtml(e.oil_spec||'')}"></label>
+        <label><span>Reifendruck VA (bar)</span><input class="ai-input" data-vdfield="tire_pressure_front" maxlength="80" inputmode="decimal" placeholder="z. B. 2,5" value="${escHtml(e.tire_pressure_front||'')}"></label>
+        <label><span>Reifendruck HA (bar)</span><input class="ai-input" data-vdfield="tire_pressure_rear" maxlength="80" inputmode="decimal" placeholder="z. B. 2,3" value="${escHtml(e.tire_pressure_rear||'')}"></label>
+      </div>
+      <label class="vd-wide"><span>Wartungsvorgaben Hersteller</span><textarea class="ai-input" data-vdfield="maintenance_specs" rows="4" maxlength="4000" placeholder="z. B. Ölwechsel alle 30.000 km oder 2 Jahre, Zahnriemen bei 210.000 km …">${escHtml(e.maintenance_specs||'')}</textarea></label>
+      <span class="vd-sub">Anzugsmomente</span>
+      <div class="vd-torque-edit">${e.torque_specs.map((t,i)=>`<div class="vd-trow"><input class="ai-input" data-vdtorque="${i}:part" maxlength="80" placeholder="Bauteil, z. B. Radschrauben" value="${escHtml(t.part||'')}"><input class="ai-input" data-vdtorque="${i}:value" maxlength="40" placeholder="z. B. 120 Nm" value="${escHtml(t.value||'')}"><button type="button" data-vdtorquedel="${i}" aria-label="Zeile entfernen">${iconClose}</button></div>`).join('')}
+        <button type="button" class="btn small" data-vdtorqueadd="1">${iconPlus} Anzugsmoment hinzufügen</button></div>
+      <p class="vd-hint">${iconInfo} Bitte nur geprüfte Werte aus Herstellerunterlagen eintragen (Betriebsanleitung, Reparaturleitfaden, Teilekatalog).</p>
+      <div class="df-actions form"><button type="button" class="btn" data-vdcancel="1">Abbrechen</button><button type="button" class="btn primary" data-vdsave="1" ${state.vdBusy?'disabled':''}>${iconCheck} Speichern</button></div>
+    </div>`;
+  } else {
+    const tq = (v && v.torque_specs) || [];
+    specs = `<div class="vd-grid">
+        ${field('Ölmenge', v && v.oil_capacity)}${field('Ölspezifikation', v && v.oil_spec)}
+        ${field('Reifendruck VA', v && aiBar(v.tire_pressure_front))}${field('Reifendruck HA', v && aiBar(v.tire_pressure_rear))}
+      </div>
+      <div class="vd-block"><span class="vd-sub">Wartungsvorgaben Hersteller</span>${v && v.maintenance_specs ? `<p class="vd-text">${escHtml(v.maintenance_specs)}</p>` : '<p class="vd-text muted">Nicht hinterlegt.</p>'}</div>
+      <div class="vd-block"><span class="vd-sub">Anzugsmomente</span>${tq.length ? `<div class="vd-torque">${tq.map(t=>`<div><span>${escHtml(t.part)}</span><b>${escHtml(t.value)}</b></div>`).join('')}</div>` : '<p class="vd-text muted">Nicht hinterlegt.</p>'}</div>`;
+  }
+  const histHtml = `<div class="vd-block"><span class="vd-sub">Servicehistorie</span>${hist.length ? `<div class="vd-hist">${hist.map(h=>`<button type="button" class="vd-hrow" ${orders.some(x=>x.id===h.order_id)?`data-aijump="${escHtml(h.order_id)}"`:''}>
+      <span class="vd-hdate">${escHtml(h.date ? formatDateDE(h.date) : '–')}<small>${h.mileage!=null ? escHtml(Number(h.mileage).toLocaleString('de-DE')+' km') : ''}</small></span>
+      <span class="vd-hmain"><b>${escHtml((h.tasks||[]).join(', ') || h.description || 'Auftrag')}</b><small>#${escHtml(h.order_number||'')}${h.tasks && h.tasks.length && h.description ? ' · ' + escHtml(h.description) : ''}</small></span>
+    </button>`).join('')}</div>` : '<p class="vd-text muted">Keine früheren Aufträge zu diesem Fahrzeug in AutoLeitwerk.</p>'}</div>`;
+  const base = `<div class="vd-block"><span class="vd-sub">Stammdaten</span><div class="vd-grid small">
+      ${field('FIN', o.vin!=='–' ? o.vin : '')}${field('Motor', o.motor!=='–' ? o.motor : '')}${field('Motorkennbuchstabe', v && v.engine_code)}${field('Kraftstoff', o.kraftstoff!=='–' ? o.kraftstoff : '')}
+      ${field('Getriebe', o.getriebe!=='–' ? o.getriebe : '')}${field('HSN / TSN', o.hsnTsn!=='–' ? o.hsnTsn : '')}${field('Erstzulassung', o.erst!=='–' ? o.erst : '')}${field('Km-Stand', o.km!=='–' ? o.km : '')}
+      ${field('Reifengröße', v && v.tire_size)}${field('HU/AU bis', o.tuev!=='–' ? o.tuev : '')}${field('Nächster Service', v ? [v.next_service_date ? formatDateDE(v.next_service_date) : '', v.next_service_km ? Number(v.next_service_km).toLocaleString('de-DE')+' km' : ''].filter(Boolean).join(' / ') : '')}
+    </div></div>`;
+  return head + specs + histHtml + base;
+}
+function vdCapture(){
+  const e = state.vehicleEdit; if(!e) return;
+  document.querySelectorAll('#vdForm [data-vdfield]').forEach(el=>{ e[el.dataset.vdfield] = el.value; });
+  document.querySelectorAll('#vdForm [data-vdtorque]').forEach(el=>{ const [i,k] = el.dataset.vdtorque.split(':'); if(e.torque_specs[+i]) e.torque_specs[+i][k] = el.value; });
+}
+async function vdSave(o){
+  const e = state.vehicleEdit; if(!e || state.vdBusy) return;
+  vdCapture();
+  const payload = { order_id:o.id };
+  ['oil_capacity','oil_spec','tire_pressure_front','tire_pressure_rear','maintenance_specs'].forEach(k=>{ payload[k] = String(e[k]||'').trim(); });
+  payload.torque_specs = e.torque_specs.map(t=>({ part:String(t.part||'').trim(), value:String(t.value||'').trim() })).filter(t=>t.part||t.value);
+  state.vdBusy = true; renderTabPanel();
+  const r = await tabletAction('vehicle_specs_save', payload);
+  state.vdBusy = false;
+  if(!r || !r.vehicle_id){ showUpdateToast('Fahrzeugdaten nicht gespeichert – bitte Verbindung prüfen.'); renderTabPanel(); return; }
+  const d = aiData(); d.vehicles = Array.isArray(d.vehicles) ? d.vehicles : [];
+  let v = d.vehicles.find(x=>x.id===r.vehicle_id);
+  const upd = { ...payload, id:r.vehicle_id, license_plate:o.plate, specs_updated_by: state.currentUser ? state.currentUser.name : '', specs_updated_at:new Date().toISOString() };
+  delete upd.order_id;
+  if(v) Object.assign(v, upd); else d.vehicles.push(upd);
+  o._vehicleId = r.vehicle_id;
+  state.vehicleEdit = null;
+  showUpdateToast('Fahrzeugdaten gespeichert.');
+  renderDetail();
+}
+
+/* ---- Klicks und Eingaben ---- */
+document.addEventListener('input', e=>{
+  if(e.target.closest && e.target.closest('#dfForm')) dfCapture();
+  if(e.target.closest && e.target.closest('#vdForm')) vdCapture();
+});
+document.addEventListener('click', e=>{
+  const t = e.target; if(!t || !t.closest) return;
+  const pv = t.closest('[data-photoview]'); if(pv){ aiOpenPhoto(pv.dataset.photoview); return; }
+  const jmp = t.closest('[data-aijump]'); if(jmp){ jumpToOrder(jmp.dataset.aijump); return; }
+  const o = getSelectedOrder(); if(!o) return;
+  const tab = t.closest('[data-aitab]'); if(tab){ state.detailTab = tab.dataset.aitab; renderDetail(); return; }
+  if(t.closest('[data-aivedit]')){
+    const v = aiVehicle(o) || {};
+    state.vehicleEdit = { orderId:o.id, oil_capacity:v.oil_capacity||'', oil_spec:v.oil_spec||'', tire_pressure_front:v.tire_pressure_front||'', tire_pressure_rear:v.tire_pressure_rear||'',
+      maintenance_specs:v.maintenance_specs||'', torque_specs:(v.torque_specs&&v.torque_specs.length ? v.torque_specs : [{part:'Radschrauben',value:''}]).map(x=>({ ...x })) };
+    state.detailTab = 'fahrzeug'; renderDetail(); return;
+  }
+  if(t.closest('[data-vdcancel]')){ state.vehicleEdit = null; renderTabPanel(); return; }
+  if(t.closest('[data-vdsave]')){ vdSave(o); return; }
+  if(t.closest('[data-vdtorqueadd]')){ vdCapture(); state.vehicleEdit.torque_specs.push({ part:'', value:'' }); renderTabPanel(); return; }
+  const tdel = t.closest('[data-vdtorquedel]'); if(tdel){ vdCapture(); state.vehicleEdit.torque_specs.splice(+tdel.dataset.vdtorquedel, 1); renderTabPanel(); return; }
+  // Zusatzmängel
+  if(t.closest('[data-dfnew]')){ state.defectForm = { orderId:o.id, id:null, title:'', description:'', priority:'gelb', cost:'', voice:'', photos:[] }; state.defectConfirm = null; renderTabPanel(); document.getElementById('dfTitle')?.focus(); return; }
+  const ed = t.closest('[data-dfedit]'); if(ed){ const d = aiDefects(o).find(x=>x.id===ed.dataset.dfedit); if(d){ state.defectForm = { orderId:o.id, id:d.id, title:d.title, description:d.description, priority:d.priority, cost: d.estimated_cost!=null ? String(d.estimated_cost).replace('.',',') : '', voice:d.voice_note, photos:(d.photo_urls||[]).map(u=>({ url:u })) }; renderTabPanel(); } return; }
+  if(t.closest('[data-dfcancel]')){ if(state.dfRec){ try{ state.dfRec.abort(); }catch(_){} } state.defectForm = null; renderTabPanel(); return; }
+  const sg = t.closest('[data-dfsuggest]'); if(sg){ dfCapture(); state.defectForm.title = sg.dataset.dfsuggest; renderTabPanel(); return; }
+  const pr = t.closest('[data-dfprio]'); if(pr){ dfCapture(); state.defectForm.priority = pr.dataset.dfprio; renderTabPanel(); return; }
+  if(t.closest('[data-dfvoice]')){ dfToggleVoice(); return; }
+  const ph = t.closest('[data-dfphoto]'); if(ph){ aiPickFile(ph.dataset.dfphoto==='camera', ph.dataset.dfphoto!=='camera', files=>dfAddPhotos(o, files)); return; }
+  const phd = t.closest('[data-dfphotodel]'); if(phd){ dfCapture(); state.defectForm.photos.splice(+phd.dataset.dfphotodel, 1); renderTabPanel(); return; }
+  const sv = t.closest('[data-dfsave]'); if(sv){ dfSave(o, sv.dataset.dfsave); return; }
+  const cf = t.closest('[data-dfconfirm]'); if(cf){ state.defectConfirm = cf.dataset.dfconfirm || null; renderTabPanel(); return; }
+  const rq = t.closest('[data-dfrequest]'); if(rq){ const box = document.getElementById('dfNotify'); rq.disabled = true; dfRequest(o, rq.dataset.dfrequest, box ? box.checked : true).then(()=>renderDetail()); return; }
+  const dl = t.closest('[data-dfdelete]');
+  if(dl){
+    if(dl.dataset.armed!=='1'){ dl.dataset.armed='1'; dl.innerHTML = `${iconTrash} Wirklich löschen?`; dl.classList.add('danger'); setTimeout(()=>{ if(dl.isConnected){ dl.dataset.armed=''; dl.innerHTML = `${iconTrash} Löschen`; dl.classList.remove('danger'); } }, 4000); return; }
+    tabletAction('defect_delete', { defect_id: dl.dataset.dfdelete }).then(r=>{ if(r && r.ok){ const d = aiData(); d.defects = (d.defects||[]).filter(x=>x.id!==dl.dataset.dfdelete); showUpdateToast('Mangel gelöscht.'); renderDetail(); } });
+    return;
+  }
+  // Fotos
+  const ap = t.closest('[data-aiphoto]'); if(ap){ aiPickFile(ap.dataset.aiphoto==='camera', ap.dataset.aiphoto!=='camera', files=>aiAddOrderPhotos(o, files)); return; }
+});
 
 /* ---------- init ---------- */
 document.getElementById('logoImgSidebar').src = LOGO_ICON_SRC;

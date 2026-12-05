@@ -476,6 +476,69 @@ await t('Checkliste: „Nicht erforderlich“/„Nicht möglich“ und Gruppe we
   await call('/tabletAction', { action: 'qc_save', order_id: 'o1', qc: [{ label: 'Alt', checked: true }] }, token);
   assert.equal(db.Order.find(o => o.id === 'o1').qc_checklist[0].status, 'ok');
 });
+await t('Zusatzmängel: erfassen, ändern, Kundenfreigabe anfordern, danach gesperrt; fremde Werkstatt abgewiesen', async () => {
+  let r = await call('/tabletAction', { action: 'defect_save', order_id: 'o1', title: '', priority: 'rot' }, token);
+  assert.equal(r.status, 400);
+  r = await call('/tabletAction', { action: 'defect_save', order_id: 'o1', title: 'Bremsscheiben HA verschlissen', description: 'Rillen, Rand 2 mm', priority: 'rot', voice_note: 'Scheiben hinten fertig',
+    photo_urls: ['https://api.test/photo/AL-T1/o1/a.jpg', 'https://evil.example/x.jpg', 'https://api.test/photo/AL-T2/o2/b.jpg'] }, token);
+  assert.equal(r.data.ok, true);
+  const id = r.data.defect_id; const d = db.DefectReport.find(x => x.id === id);
+  assert.equal(d.status, 'erfasst'); assert.equal(d.workshop_code, 'AL-T1'); assert.equal(d.created_by_name, 'Erika Muster');
+  assert.deepEqual(d.photo_urls, ['https://api.test/photo/AL-T1/o1/a.jpg']);
+  assert.equal((await call('/tabletAction', { action: 'defect_save', order_id: 'o1', title: 'X', priority: 'lila' }, token)).status, 400);
+  // ohne Kostenschätzung keine Freigabe
+  assert.equal((await call('/tabletAction', { action: 'defect_request_approval', defect_id: id }, token)).status, 400);
+  r = await call('/tabletAction', { action: 'defect_save', order_id: 'o1', defect_id: id, estimated_cost: '289.5' }, token);
+  assert.equal(db.DefectReport.find(x => x.id === id).estimated_cost, 289.5);
+  const nAp = db.ApprovalRequest.length;
+  r = await call('/tabletAction', { action: 'defect_request_approval', defect_id: id }, token);
+  assert.equal(r.data.ok, true); assert.equal(r.data.customer_notified, true);
+  assert.equal(db.ApprovalRequest.length, nAp + 1);
+  const ap = db.ApprovalRequest.at(-1);
+  assert.equal(ap.status, 'ausstehend'); assert.equal(ap.additional_cost, 289.5); assert.equal(ap.workshop_code, 'AL-T1'); assert.match(ap.description, /Priorität: Rot/);
+  // zweimal tippen legt keine zweite Anfrage an
+  r = await call('/tabletAction', { action: 'defect_request_approval', defect_id: id }, token);
+  assert.equal(r.data.already, true); assert.equal(db.ApprovalRequest.length, nAp + 1);
+  // nach Anfrage gesperrt
+  assert.equal((await call('/tabletAction', { action: 'defect_save', order_id: 'o1', defect_id: id, title: 'Neu' }, token)).status, 409);
+  assert.equal((await call('/tabletAction', { action: 'defect_delete', defect_id: id }, token)).status, 409);
+  // Kundenantwort spiegelt sich am Tablet
+  ap.status = 'freigegeben';
+  let data = (await call('/getTabletData', null, token, 'GET')).data;
+  assert.equal(data.defects.find(x => x.id === id).status, 'freigegeben');
+  // Entwurf löschen geht
+  r = await call('/tabletAction', { action: 'defect_save', order_id: 'o1', title: 'Wischerblätter rissig', priority: 'gruen' }, token);
+  assert.equal((await call('/tabletAction', { action: 'defect_delete', defect_id: r.data.defect_id }, token)).data.ok, true);
+  assert.ok(!db.DefectReport.some(x => x.id === r.data.defect_id));
+  // fremde Werkstatt
+  assert.equal((await call('/tabletAction', { action: 'defect_save', order_id: 'o2', title: 'X', priority: 'gelb' }, token)).status, 404);
+  await Promise.all(pending.splice(0));
+  // Aufräumen für die Portal-Tests
+  db.ApprovalRequest.splice(nAp); db.DefectReport.length = 0;
+});
+await t('Fahrzeugdaten: speichern legt Fahrzeug an und verknüpft es, Servicehistorie aus früheren Aufträgen', async () => {
+  db.Order.push({ id: 'o-alt', order_number: '1500', workshop_code: 'AL-T1', customer_name: 'Kunde A', license_plate: 'ab c 1', vehicle_brand: 'VW', vehicle_model: 'Golf', status: 'abgeschlossen', completed_date: '2026-03-02T10:00:00Z', mileage: 98000, description: 'Inspektion' });
+  db.OrderTask.push({ id: 't-alt', order_id: 'o-alt', workshop_code: 'AL-T1', title: 'Ölwechsel', status: 'erledigt' });
+  const o1 = db.Order.find(o => o.id === 'o1'); delete o1.vehicle_id;
+  const nV = (db.Vehicle || []).length;
+  let r = await call('/tabletAction', { action: 'vehicle_specs_save', order_id: 'o1', oil_capacity: '4,3 l mit Filter', oil_spec: '5W-30 VW 504 00', tire_pressure_front: '2,5', tire_pressure_rear: '2,3',
+    maintenance_specs: 'Ölwechsel alle 30.000 km / 2 Jahre', torque_specs: [{ part: 'Radschrauben', value: '120 Nm' }, { part: '', value: '' }] }, token);
+  assert.equal(r.data.ok, true);
+  assert.equal(db.Vehicle.length, nV + 1);
+  const v = db.Vehicle.find(x => x.id === r.data.vehicle_id);
+  assert.equal(v.oil_spec, '5W-30 VW 504 00'); assert.deepEqual(v.torque_specs, [{ part: 'Radschrauben', value: '120 Nm' }]); assert.equal(v.specs_updated_by, 'Erika Muster'); assert.equal(v.workshop_code, 'AL-T1');
+  assert.equal(o1.vehicle_id, v.id);
+  // zweites Speichern ändert dasselbe Fahrzeug
+  r = await call('/tabletAction', { action: 'vehicle_specs_save', order_id: 'o1', oil_capacity: '4,5 l' }, token);
+  assert.equal(db.Vehicle.length, nV + 1); assert.equal(v.oil_capacity, '4,5 l'); assert.equal(v.oil_spec, '5W-30 VW 504 00');
+  const data = (await call('/getTabletData', null, token, 'GET')).data;
+  assert.equal(data.vehicles.find(x => x.id === v.id).oil_capacity, '4,5 l');
+  const h = data.service_history.find(x => x.order_id === 'o1');
+  assert.ok(h); assert.equal(h.items[0].order_number, '1500'); assert.ok(Array.isArray(h.items[0].tasks)); assert.equal(h.items[0].mileage, 98000);
+  assert.equal((await call('/tabletAction', { action: 'vehicle_specs_save', order_id: 'o1' }, token)).status, 400);
+  assert.equal((await call('/tabletAction', { action: 'vehicle_specs_save', order_id: 'o2', oil_spec: 'x' }, token)).status, 404);
+  db.Order.splice(db.Order.findIndex(o => o.id === 'o-alt'), 1); db.OrderTask.splice(db.OrderTask.findIndex(t => t.id === 't-alt'), 1);
+});
 await t('Aufgaben-Fotos und Sprachberichte kommen mit getTabletData zurück', async () => {
   const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const up = (await call('/tabletAction', { action: 'media_upload', order_id: 'o1', task_id: 'tk-1', data_url: png, caption: 'Bremse' }, token)).data;

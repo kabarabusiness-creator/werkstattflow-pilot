@@ -334,7 +334,9 @@ async function getTabletData(db, sess) {
   const orders = mine(by.Order).filter(o => !hidden.has(o.id));
   const orderIds = new Set(orders.map(o => o.id));
   const ws = by.Workshop.find(w => w.code === code) || {};
-  const [media, notes] = await Promise.all([cachedList(db, 'MediaItem').catch(() => []), cachedList(db, 'InternalNote').catch(() => [])]);
+  const [media, notes, vehiclesAll, defectsAll, approvalsAll] = await Promise.all([cachedList(db, 'MediaItem').catch(() => []), cachedList(db, 'InternalNote').catch(() => []),
+    cachedList(db, 'Vehicle').catch(() => []), cachedList(db, 'DefectReport').catch(() => []), cachedList(db, 'ApprovalRequest').catch(() => [])]);
+  const vehicleInfo = tabletVehicleInfo(orders, mine(by.Order), mine(vehiclesAll), by.OrderTask);
   const tasks = tabletTasks(by.OrderTask.filter(t => (t.workshop_code === code || orderIds.has(t.order_id)) && !hidden.has(t.order_id)), by.Service);
   // Fotos/Notizen/Timer an einer zusammengeführten (ausgeblendeten) Aufgabe → an der sichtbaren Aufgabe zeigen
   const primary = new Map(); tasks.forEach(t => (t.merged_ids || []).forEach(id => primary.set(id, t.id)));
@@ -358,10 +360,73 @@ async function getTabletData(db, sess) {
     // Fotos und Sprachberichte zu Aufgaben – damit sie nach Neuladen am Tablet wieder da sind
     task_media: media.filter(m => m.workshop_code === code && orderIds.has(m.order_id) && (m.media_type === 'foto' || !m.media_type))
       .slice(0, 2000).map(m => ({ id: m.id, order_id: m.order_id, task_id: remap(m.task_id), caption: m.caption || '', file_url: m.file_url, created_date: m.created_date })),
+    // Fahrzeugdaten (Öl, Reifendruck, Wartung, Anzugsmomente) und frühere Aufträge desselben Fahrzeugs
+    vehicles: vehicleInfo.vehicles,
+    service_history: vehicleInfo.history,
+    // Zusatzmängel mit aktuellem Stand der Kundenfreigabe
+    defects: tabletDefects(defectsAll.filter(d => d.workshop_code === code && orderIds.has(d.order_id)), approvalsAll),
     task_notes: notes.filter(n => n.task_id && n.workshop_code === code && orderIds.has(n.order_id))
       .slice(0, 2000).map(n => ({ id: n.id, order_id: n.order_id, task_id: remap(n.task_id), content: n.content || '', created_date: n.created_date })),
     backend: 'worker',
   };
+}
+
+
+/* ---- Fahrzeugdaten, Servicehistorie und Zusatzmängel fürs Tablet ---- */
+const normPlateKey = p => String(p || '').toUpperCase().replace(/[^A-Z0-9ÄÖÜ]/g, '');
+const VEHICLE_SPEC_FIELDS = ['oil_capacity', 'oil_spec', 'tire_pressure_front', 'tire_pressure_rear', 'maintenance_specs', 'torque_specs'];
+function vehicleForOrder(o, vehicles) {
+  return (o.vehicle_id && vehicles.find(v => v.id === o.vehicle_id)) || (normPlateKey(o.license_plate) && vehicles.find(v => normPlateKey(v.license_plate) === normPlateKey(o.license_plate))) || null;
+}
+function tabletVehicleInfo(orders, allOrders, vehicles, allTasks) {
+  const out = [], history = [], seen = new Set();
+  const tasksByOrder = new Map();
+  for (const t of allTasks) { if (!tasksByOrder.has(t.order_id)) tasksByOrder.set(t.order_id, []); tasksByOrder.get(t.order_id).push(t); }
+  for (const o of orders) {
+    const v = vehicleForOrder(o, vehicles);
+    if (v && !seen.has(v.id)) {
+      seen.add(v.id);
+      out.push({ id: v.id, license_plate: v.license_plate || '', engine_code: v.engine_code || '', tire_size: v.tire_size || '', next_service_date: v.next_service_date || null, next_service_km: v.next_service_km || null,
+        ...Object.fromEntries(VEHICLE_SPEC_FIELDS.map(f => [f, v[f] == null ? (f === 'torque_specs' ? [] : '') : v[f]])), specs_updated_by: v.specs_updated_by || '', specs_updated_at: v.specs_updated_at || null });
+    }
+    const key = normPlateKey(o.license_plate);
+    const past = allOrders.filter(x => x.id !== o.id && x.status !== 'termin_geplant'
+      && ((o.vehicle_id && x.vehicle_id === o.vehicle_id) || (key && normPlateKey(x.license_plate) === key)))
+      .map(x => ({ order_id: x.id, order_number: x.order_number || '', date: x.completed_date || x.service_date || x.created_date || null, mileage: x.mileage ?? null, status: x.status,
+        description: String(x.description || '').slice(0, 240), tasks: (tasksByOrder.get(x.id) || []).map(t => t.title).filter(Boolean).slice(0, 8) }))
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 10);
+    if (past.length) history.push({ order_id: o.id, items: past });
+  }
+  return { vehicles: out, history };
+}
+const APPROVAL_TO_DEFECT = { ausstehend: 'freigabe_angefragt', rueckruf_angefordert: 'rueckruf', freigegeben: 'freigegeben', abgelehnt: 'abgelehnt', abgeschlossen: 'erledigt' };
+function tabletDefects(defects, approvals) {
+  return defects.map(d => {
+    const ap = d.approval_id ? approvals.find(a => a.id === d.approval_id) : null;
+    return { id: d.id, order_id: d.order_id, task_id: d.task_id || null, title: d.title || '', description: d.description || '', priority: d.priority || 'gelb', voice_note: d.voice_note || '',
+      estimated_cost: d.estimated_cost ?? null, photo_urls: Array.isArray(d.photo_urls) ? d.photo_urls : [], created_by_name: d.created_by_name || '', created_date: d.created_date || null,
+      status: ap ? (APPROVAL_TO_DEFECT[ap.status] || d.status) : (d.status || 'erfasst'), approval_id: d.approval_id || null, customer_response_date: ap ? ap.customer_response_date || null : null };
+  }).sort((a, b) => String(a.created_date || '').localeCompare(String(b.created_date || '')));
+}
+const DEFECT_PRIO = { rot: 'Rot – sofort, sicherheitsrelevant', gelb: 'Gelb – bald erforderlich', gruen: 'Grün – beobachten' };
+function cleanDefectInput(body, origin, code) {
+  const str = (v, n) => String(v == null ? '' : v).replace(/\u0000/g, '').trim().slice(0, n);
+  const out = {};
+  if ('title' in body) out.title = str(body.title, 120);
+  if ('description' in body) out.description = str(body.description, 2000);
+  if ('voice_note' in body) out.voice_note = str(body.voice_note, 2000);
+  if ('priority' in body) { if (!DEFECT_PRIO[body.priority]) throw new HttpError(400, 'params'); out.priority = body.priority; }
+  if ('estimated_cost' in body) {
+    if (body.estimated_cost === null || body.estimated_cost === '') out.estimated_cost = null;
+    else { const n = Number(body.estimated_cost); if (!Number.isFinite(n) || n < 0 || n > 100000) throw new HttpError(400, 'params'); out.estimated_cost = Math.round(n * 100) / 100; }
+  }
+  if ('photo_urls' in body) {
+    if (!Array.isArray(body.photo_urls) || body.photo_urls.length > 12) throw new HttpError(400, 'params');
+    // nur eigene Fotos aus dem Foto-Speicher dieser Werkstatt
+    out.photo_urls = body.photo_urls.map(u => String(u || '')).filter(u => u.startsWith(`${origin}/photo/${code}/`)).slice(0, 12);
+  }
+  if ('task_id' in body) out.task_id = body.task_id ? str(body.task_id, 64) : '';
+  return out;
 }
 
 /* ---------------- Tablet-Aktionen ---------------- */
@@ -941,6 +1006,77 @@ async function tabletAction(db, sess, body, env, origin, ctx) {
     await db.update('Order', order.id, { qc_checklist: qc });
     invalidate('Order');
     return { ok: true, qc };
+  }
+  // Zusatzmangel erfassen/ändern (nur solange noch keine Kundenfreigabe angefragt ist)
+  if (action === 'defect_save') {
+    const order = await ownRecord(db, 'Order', body.order_id, code);
+    const data = cleanDefectInput(body, origin, code);
+    if (body.defect_id) {
+      const d = await ownRecord(db, 'DefectReport', body.defect_id, code);
+      if (d.order_id !== order.id) throw new HttpError(404, 'not_found');
+      if ((d.status || 'erfasst') !== 'erfasst') throw new HttpError(409, 'locked', { message: 'Für diesen Mangel wurde schon eine Kundenfreigabe angefragt – Änderungen bitte über das Büro.' });
+      if ('title' in data && !data.title) throw new HttpError(400, 'params', { message: 'Bitte den Mangel kurz benennen.' });
+      await db.update('DefectReport', d.id, data);
+      invalidate('DefectReport');
+      return { ok: true, defect_id: d.id };
+    }
+    if (!data.title) throw new HttpError(400, 'params', { message: 'Bitte den Mangel kurz benennen.' });
+    const opId = opIdOf(body);
+    if (opId && body.replay) {
+      const done = (await cachedList(db, 'DefectReport').catch(() => [])).find(x => x.order_id === order.id && x.title === data.title && x.created_by_name === emp.name && Date.parse(x.created_date || 0) > Date.now() - 864e5);
+      if (done) return { ok: true, defect_id: done.id, replayed: true };
+    }
+    const rec = await db.create('DefectReport', { priority: 'gelb', ...data, order_id: order.id, status: 'erfasst', created_by_name: emp.name,
+      license_plate: order.license_plate || '', ...(order.vehicle_id ? { vehicle_id: order.vehicle_id } : {}), workshop_code: code });
+    invalidate('DefectReport');
+    return { ok: true, defect_id: rec.id };
+  }
+  if (action === 'defect_delete') {
+    const d = await ownRecord(db, 'DefectReport', body.defect_id, code);
+    if ((d.status || 'erfasst') !== 'erfasst') throw new HttpError(409, 'locked', { message: 'Für diesen Mangel wurde schon eine Kundenfreigabe angefragt.' });
+    await db.remove('DefectReport', d.id);
+    invalidate('DefectReport');
+    return { ok: true };
+  }
+  // Kundenfreigabe anfordern: legt eine Freigabe-Anfrage an (Dashboard + Kundenportal), optional Mail an den Kunden
+  if (action === 'defect_request_approval') {
+    const d = await ownRecord(db, 'DefectReport', body.defect_id, code);
+    const order = await ownRecord(db, 'Order', d.order_id, code);
+    if (d.approval_id || (d.status || 'erfasst') !== 'erfasst') return { ok: true, approval_id: d.approval_id || null, already: true };
+    if (!(Number(d.estimated_cost) > 0)) throw new HttpError(400, 'cost_required', { message: 'Für die Kundenfreigabe bitte zuerst eine Kostenschätzung eintragen.' });
+    const description = [d.description, `Priorität: ${DEFECT_PRIO[d.priority] || DEFECT_PRIO.gelb}`, d.voice_note && d.voice_note !== d.description ? `Notiz Mechaniker: ${d.voice_note}` : '']
+      .filter(Boolean).join('\n\n').slice(0, 4000);
+    const ap = await db.create('ApprovalRequest', { order_id: order.id, title: d.title, description, additional_cost: Number(d.estimated_cost), status: 'ausstehend',
+      created_by_name: emp.name, customer_name: order.customer_name || '', license_plate: order.license_plate || '', vehicle_brand: order.vehicle_brand || '', vehicle_model: order.vehicle_model || '', workshop_code: code });
+    await db.update('DefectReport', d.id, { status: 'freigabe_angefragt', approval_id: ap.id });
+    invalidate('DefectReport', 'ApprovalRequest');
+    const canMail = !!(order.email && order.customer_token);
+    if (body.notify_customer !== false && canMail && ctx) ctx.waitUntil(mailStatusUpdate(env, db, order, 'freigabe_erforderlich').catch(e => console.log('mail', String(e))));
+    return { ok: true, approval_id: ap.id, customer_notified: body.notify_customer !== false && canMail, has_portal: !!order.customer_token };
+  }
+  // Fahrzeugdaten (Öl, Reifendruck, Wartungsvorgaben, Anzugsmomente) am Fahrzeug speichern – gelten für alle künftigen Aufträge
+  if (action === 'vehicle_specs_save') {
+    const order = await ownRecord(db, 'Order', body.order_id, code);
+    const str = (v, n) => String(v == null ? '' : v).replace(/\u0000/g, '').trim().slice(0, n);
+    const data = {};
+    for (const f of ['oil_capacity', 'oil_spec', 'tire_pressure_front', 'tire_pressure_rear']) if (f in body) data[f] = str(body[f], 80);
+    if ('maintenance_specs' in body) data.maintenance_specs = str(body.maintenance_specs, 4000);
+    if ('torque_specs' in body) {
+      if (!Array.isArray(body.torque_specs) || body.torque_specs.length > 40) throw new HttpError(400, 'params');
+      data.torque_specs = body.torque_specs.map(t => ({ part: str(t && t.part, 80), value: str(t && t.value, 40) })).filter(t => t.part || t.value);
+    }
+    if (!Object.keys(data).length) throw new HttpError(400, 'params');
+    data.specs_updated_by = emp.name; data.specs_updated_at = nowIso();
+    const vehicles = (await cachedList(db, 'Vehicle').catch(() => [])).filter(v => v.workshop_code === code);
+    let v = vehicleForOrder(order, vehicles);
+    if (v) await db.update('Vehicle', v.id, data);
+    else {
+      v = await db.create('Vehicle', { license_plate: order.license_plate || '–', vehicle_brand: order.vehicle_brand || '', vehicle_model: order.vehicle_model || '', vin: order.vin || '',
+        hsn: order.hsn || '', tsn: order.tsn || '', fuel_type: order.fuel_type || '', customer_id: order.customer_id || '', customer_name: order.customer_name || '', workshop_code: code, ...data });
+    }
+    if (order.vehicle_id !== v.id) { await db.update('Order', order.id, { vehicle_id: v.id }); invalidate('Order'); }
+    invalidate('Vehicle');
+    return { ok: true, vehicle_id: v.id };
   }
   if (action === 'order_complete') {
     const order = await ownRecord(db, 'Order', body.order_id, code);
@@ -1598,7 +1734,7 @@ const EXPORT_ENTITIES = ['Workshop', 'WorkshopProfile', 'Employee', 'Order', 'Or
   'Appointment', 'ApprovalRequest', 'InternalNote', 'MediaItem', 'WorkTime', 'WorkshopLog', 'Notification', 'Lift', 'TireSet',
   'InventoryItem', 'PartOrder', 'OrderMessage', 'ChatSession', 'ChatMessage', 'AlexKnowledge',
   // Stammdaten, Planung und Buchhaltung (fehlten bis 1.12.2 in der Sicherung)
-  'Customer', 'Vehicle', 'ImportRun', 'WorkAssignment', 'EmployeeAbsence',
+  'Customer', 'Vehicle', 'ImportRun', 'WorkAssignment', 'EmployeeAbsence', 'DefectReport',
   'Supplier', 'ExpenseReceipt', 'Subscription', 'BankAccount', 'BankTransaction', 'CashEntry', 'JournalEntry', 'ReminderLog', 'IntakeProtocol'];
 
 /* Nächtliche Prüfung auf untergeschobene Datensätze: Ein Datensatz, den ein normaler Nutzer einer

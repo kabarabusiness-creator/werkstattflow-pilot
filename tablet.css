@@ -1785,3 +1785,142 @@
 @media (max-width: 900px){ .qc-alt{width:100%;padding-left:42px;} .qc-alt button{flex:1;} }
 .checklist-item .check.qc-na{background:var(--surface);border-color:var(--text-faint);color:var(--text-dim);font-weight:700;font-size:16px;}
 .checklist-item .check.qc-nm{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.6);color:var(--warning, #b45309);font-weight:800;font-size:15px;}
+
+/* ---------- Zusatzmängel, Fotos, Fahrzeugdaten im Auftrag (12/2026) ---------- */
+.tab-count{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:var(--surface);color:var(--text-dim);font-size:11.5px;font-weight:700;margin-left:4px;}
+.tab-count.red{background:#dc2626;color:#fff;}
+.vf-strip{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 4px;}
+.vf-chip{display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 14px 8px 12px;border-radius:12px;border:1px solid var(--border-soft);background:var(--panel);color:var(--text);font:inherit;text-align:left;cursor:pointer;max-width:100%;}
+.vf-chip svg{width:18px;height:18px;flex-shrink:0;color:var(--accent-2);}
+.vf-chip span{display:flex;flex-direction:column;min-width:0;}
+.vf-chip small{font-size:11px;color:var(--text-faint);font-weight:600;letter-spacing:.2px;}
+.vf-chip b{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px;}
+.vf-chip.red{border-color:rgba(220,38,38,.45);background:rgba(220,38,38,.08);}
+.vf-chip.red svg{color:#dc2626;}
+.vf-chip.add{border-style:dashed;}
+.ai-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin:4px 0 16px;flex-wrap:wrap;}
+.ai-head > div:first-child{flex:1;min-width:240px;}
+.ai-head b{display:block;font-size:15px;font-weight:700;}
+.ai-head span{display:block;font-size:12.5px;color:var(--text-dim);margin-top:3px;line-height:1.45;}
+.ai-head-btns{display:flex;gap:8px;flex-wrap:wrap;}
+.ai-empty{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;padding:34px 16px;border:1px dashed var(--border);border-radius:var(--radius);color:var(--text-dim);}
+.ai-empty svg{width:28px;height:28px;color:var(--text-faint);}
+.ai-empty b{color:var(--text);font-size:14px;}
+.ai-empty span{font-size:12.5px;}
+.ai-lbl{display:block;font-size:12px;font-weight:700;color:var(--text-dim);margin:14px 0 6px;letter-spacing:.2px;}
+.ai-input{width:100%;box-sizing:border-box;font:inherit;font-size:15px;color:var(--text);background:var(--bg-2, var(--panel));border:1px solid var(--border);border-radius:10px;padding:11px 12px;min-height:46px;}
+textarea.ai-input{resize:vertical;line-height:1.45;}
+.ai-input:focus{outline:2px solid var(--accent);outline-offset:0;border-color:transparent;}
+.ai-input.cost{max-width:220px;}
+/* Mängelliste */
+.df-list{display:flex;flex-direction:column;gap:12px;}
+.df-card{position:relative;background:var(--panel);border:1px solid var(--border-soft);border-radius:var(--radius);padding:14px 16px 14px 20px;overflow:hidden;}
+.df-card::before{content:'';position:absolute;left:0;top:0;bottom:0;width:6px;background:#eab308;}
+.df-card.prio-rot::before{background:#dc2626;}
+.df-card.prio-gruen::before{background:#16a34a;}
+.df-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.df-title{font-size:15px;font-weight:700;flex:1;min-width:160px;}
+.df-prio{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:999px;background:rgba(234,179,8,.16);color:#a16207;}
+.df-prio svg{width:12px;height:12px;}
+.df-prio.prio-rot{background:rgba(220,38,38,.14);color:#dc2626;}
+.df-prio.prio-gruen{background:rgba(22,163,74,.14);color:#15803d;}
+[data-theme="dark"] .df-prio{color:#facc15;} [data-theme="dark"] .df-prio.prio-rot{color:#f87171;} [data-theme="dark"] .df-prio.prio-gruen{color:#4ade80;}
+.df-status{font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:999px;background:var(--surface);color:var(--text-dim);}
+.df-status.amber{background:rgba(245,158,11,.16);color:var(--warning, #b45309);}
+.df-status.green{background:rgba(22,163,74,.14);color:var(--success, #15803d);}
+.df-status.red{background:rgba(220,38,38,.14);color:#dc2626;}
+.df-desc{margin:8px 0 0;font-size:13.5px;line-height:1.5;white-space:pre-wrap;}
+.df-voice{display:flex;gap:6px;margin:8px 0 0;font-size:13px;color:var(--text-dim);font-style:italic;}
+.df-voice svg{width:14px;height:14px;flex-shrink:0;margin-top:2px;}
+.df-photos{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;}
+.df-photos img{width:72px;height:72px;object-fit:cover;border-radius:10px;border:1px solid var(--border-soft);cursor:zoom-in;}
+.df-meta{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:var(--text-dim);}
+.df-meta b{color:var(--text);font-size:14px;}
+.df-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px;}
+.df-actions .btn{min-height:42px;}
+.df-actions .btn.danger{color:#dc2626;border-color:rgba(220,38,38,.5);}
+.df-actions.form{margin-top:20px;padding-top:14px;border-top:1px solid var(--border-soft);}
+.df-note{margin-top:10px;font-size:12.5px;color:var(--text-dim);background:var(--surface);border-radius:10px;padding:9px 12px;}
+.df-note.ok{background:rgba(22,163,74,.12);color:var(--success, #15803d);}
+.df-confirm{margin-top:12px;padding:12px 14px;border-radius:12px;background:var(--accent-soft, var(--surface));}
+.df-confirm p{margin:0 0 8px;font-size:13.5px;line-height:1.5;}
+.df-mail{display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0 2px;}
+.df-mail input{width:20px;height:20px;}
+/* Erfassen */
+.df-form{background:var(--panel);border:1px solid var(--border-soft);border-radius:var(--radius);padding:4px 16px 16px;}
+.df-suggest{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;}
+.df-suggest button{font:inherit;font-size:12.5px;padding:7px 11px;border-radius:999px;border:1px solid var(--border);background:transparent;color:var(--text-dim);cursor:pointer;min-height:36px;}
+.df-prio-pick{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}
+.df-prio-pick button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;font:inherit;text-align:left;padding:10px 12px;border-radius:12px;border:2px solid var(--border);background:transparent;color:var(--text);cursor:pointer;min-height:62px;}
+.df-prio-pick i{width:14px;height:14px;border-radius:50%;background:#eab308;margin-bottom:4px;}
+.df-prio-pick .prio-rot i{background:#dc2626;} .df-prio-pick .prio-gruen i{background:#16a34a;}
+.df-prio-pick b{font-size:14px;} .df-prio-pick span{font-size:11.5px;color:var(--text-dim);}
+.df-prio-pick button.on.prio-rot{border-color:#dc2626;background:rgba(220,38,38,.08);}
+.df-prio-pick button.on.prio-gelb{border-color:#eab308;background:rgba(234,179,8,.1);}
+.df-prio-pick button.on.prio-gruen{border-color:#16a34a;background:rgba(22,163,74,.08);}
+.df-voicebox{display:flex;flex-direction:column;gap:8px;margin-top:10px;}
+.df-mic{align-self:flex-start;display:inline-flex;align-items:center;gap:8px;font:inherit;font-size:13.5px;font-weight:600;min-height:44px;padding:0 16px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer;}
+.df-mic svg{width:16px;height:16px;}
+.df-mic.rec{background:#dc2626;border-color:#dc2626;color:#fff;animation:dfPulse 1.2s ease-in-out infinite;}
+@keyframes dfPulse{50%{box-shadow:0 0 0 6px rgba(220,38,38,.2);}}
+.df-photos.edit{align-items:center;}
+.df-ph{position:relative;}
+.df-ph img{cursor:default;}
+.df-ph button{position:absolute;top:-6px;right:-6px;width:26px;height:26px;border-radius:50%;border:none;background:#111;color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;}
+.df-ph button svg{width:13px;height:13px;}
+.df-ph-wait{position:absolute;left:4px;bottom:4px;font-size:10.5px;font-weight:700;background:rgba(0,0,0,.65);color:#fff;border-radius:6px;padding:1px 5px;}
+.df-ph-add{width:72px;height:72px;border-radius:10px;border:1px dashed var(--border);background:transparent;color:var(--text-dim);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font:inherit;font-size:11.5px;cursor:pointer;}
+.df-ph-add svg{width:20px;height:20px;}
+/* Fotos */
+.ph-group{margin-bottom:18px;}
+.ph-group-head{display:flex;justify-content:space-between;align-items:baseline;margin:0 2px 8px;}
+.ph-group-head b{font-size:14px;font-weight:600;}
+.ph-group-head span{font-size:12px;color:var(--text-faint);font-family:var(--font-mono, monospace);}
+.ph-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;}
+.ph-item{position:relative;padding:0;border:1px solid var(--border-soft);border-radius:12px;overflow:hidden;aspect-ratio:4/3;background:var(--surface);cursor:zoom-in;}
+.ph-item img{width:100%;height:100%;object-fit:cover;display:block;}
+.ph-viewer{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;padding:24px;}
+.ph-viewer img{max-width:100%;max-height:100%;border-radius:8px;}
+.ph-viewer button{position:absolute;top:16px;right:16px;width:48px;height:48px;border-radius:50%;border:none;background:rgba(255,255,255,.15);color:#fff;display:flex;align-items:center;justify-content:center;}
+.ph-viewer button svg{width:22px;height:22px;}
+/* Fahrzeugdaten */
+.vd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+.vd-grid.small{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));}
+.vd-field{background:var(--panel);border:1px solid var(--border-soft);border-radius:12px;padding:10px 14px;display:flex;flex-direction:column;gap:3px;min-width:0;}
+.vd-field span{font-size:11.5px;color:var(--text-faint);font-weight:600;}
+.vd-field b{font-size:15px;font-weight:600;overflow-wrap:anywhere;}
+.vd-field em{font-style:normal;font-weight:500;color:var(--text-faint);font-size:13px;}
+.vd-grid.small .vd-field b{font-size:13.5px;}
+.vd-block{margin-top:18px;}
+.vd-sub{display:block;font-size:12px;font-weight:700;color:var(--text-dim);letter-spacing:.3px;text-transform:uppercase;margin:0 2px 8px;}
+.vd-text{margin:0;background:var(--panel);border:1px solid var(--border-soft);border-radius:12px;padding:12px 14px;font-size:13.5px;line-height:1.55;white-space:pre-wrap;}
+.vd-text.muted{color:var(--text-faint);}
+.vd-torque{background:var(--panel);border:1px solid var(--border-soft);border-radius:12px;overflow:hidden;}
+.vd-torque div{display:flex;justify-content:space-between;gap:12px;padding:10px 14px;border-top:1px solid var(--border-soft);font-size:14px;}
+.vd-torque div:first-child{border-top:none;}
+.vd-torque b{font-family:var(--font-mono, monospace);font-weight:600;white-space:nowrap;}
+.vd-hist{display:flex;flex-direction:column;gap:6px;}
+.vd-hrow{display:flex;gap:14px;align-items:flex-start;text-align:left;font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--border-soft);border-radius:12px;padding:10px 14px;cursor:pointer;}
+.vd-hdate{display:flex;flex-direction:column;min-width:96px;font-family:var(--font-mono, monospace);font-size:13px;font-weight:600;}
+.vd-hdate small,.vd-hmain small{font-family:inherit;font-size:11.5px;color:var(--text-faint);font-weight:500;}
+.vd-hmain{display:flex;flex-direction:column;gap:2px;min-width:0;}
+.vd-hmain b{font-size:13.5px;font-weight:600;}
+.vd-form label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:700;color:var(--text-dim);}
+.vd-form .vd-wide{margin-top:12px;}
+.vd-form .vd-sub{margin-top:16px;}
+.vd-torque-edit{display:flex;flex-direction:column;gap:8px;align-items:flex-start;}
+.vd-trow{display:grid;grid-template-columns:1fr 160px 44px;gap:8px;width:100%;}
+.vd-trow button{border:1px solid var(--border);background:transparent;color:var(--text-dim);border-radius:10px;display:flex;align-items:center;justify-content:center;cursor:pointer;}
+.vd-trow button svg{width:16px;height:16px;}
+.vd-hint{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:var(--text-dim);margin:14px 0 0;line-height:1.45;}
+.vd-hint svg{width:16px;height:16px;flex-shrink:0;margin-top:1px;}
+@media (max-width: 900px){
+  .vd-grid{grid-template-columns:1fr 1fr;}
+  .df-prio-pick{grid-template-columns:1fr;}
+  .vd-trow{grid-template-columns:1fr 110px 44px;}
+  .vf-chip b{max-width:230px;}
+}
+.df-actions .btn,.df-actions .btn.small{margin-left:0;font-size:13px;padding:9px 14px;}
+.df-actions .btn[disabled]{opacity:.55;pointer-events:none;}
+@media (max-width: 900px){ .df-prio-pick{grid-template-columns:repeat(3,1fr);} .df-prio-pick button{padding:8px 10px;} .df-prio-pick span{font-size:11px;} }
+.ai-input{font-weight:500;}
