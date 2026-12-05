@@ -972,26 +972,26 @@ const seasonClass = {sommer:'amber', winter:'blue', ganzjahres:'violet'};
 function renderChrome(){
   const role = state.currentUser ? state.currentUser.role : state.selectedRole;
   const navItemsAll = [
-    {ic:iconDashboard, label:'Dashboard', view:'dashboard'},
-    {ic:iconGrid, label:'Meine Aufträge', badge:String(orders.filter(o=>o.status!=='erledigt').length), view:'auftraege'},
-    {ic:iconList, label:'Alle Aufträge', view:'alle'},
-    {ic:iconLift, label:'Hebebühnen', view:'hebebuehnen'},
+    {ic:iconDashboard, label:'Dashboard', short:'Start', view:'dashboard'},
+    {ic:iconGrid, label:'Meine Aufträge', short:'Aufträge', badge:String(orders.filter(o=>o.status!=='erledigt').length), view:'auftraege'},
+    {ic:iconList, label:'Alle Aufträge', short:'Alle', view:'alle'},
     {ic:iconCalendar, label:'Termine', view:'termine'},
+    {ic:iconLift, label:'Hebebühnen', short:'Bühnen', view:'hebebuehnen'},
     {ic:iconMail, label:'Nachrichten', badge:String(messages.filter(m=>m.unread).length)||null, badgeClass:'blue', view:'nachrichten'},
     {ic:iconDoc, label:'Dokumente', view:'dokumente'},
-    {ic:iconTire, label:'Reifenlager', view:'reifenlager'},
     {ic:iconObd, label:'Diagnose', view:'diagnose'},
-    {ic:iconBook, label:'Berichtsheft', view:'berichtsheft'},
+    {ic:iconTire, label:'Reifenlager', short:'Reifen', view:'reifenlager'},
+    {ic:iconBook, label:'Berichtsheft', short:'Berichts\u00adheft', view:'berichtsheft'},
     {ic:iconShield, label:'Team', view:'benutzer', roles:['admin']},
-    {ic:iconGrid, label:'Team-Auslastung', view:'auslastung', roles:['meister','serviceberater','admin']},
+    {ic:iconGrid, label:'Team-Auslastung', short:'Aus\u00adlastung', view:'auslastung', roles:['meister','serviceberater','admin']},
     {ic:iconSupport, label:'Support', view:'support'},
-    {ic:iconGear, label:'Einstellungen', view:'einstellungen'},
+    {ic:iconGear, label:'Einstellungen', short:'Einstel\u00adlungen', view:'einstellungen'},
   ];
   const DEMO_VIEWS = ['nachrichten','dokumente'];
   const navItems = navItemsAll.filter(n=>(!n.roles || n.roles.includes(role)) && !(PILOT_HIDE_DEMO && DEMO_VIEWS.includes(n.view)));
   document.getElementById('sidebarNav').innerHTML = navItems.map(n=>`
-    <div class="nav-item ${state.mainView===n.view?'active':''}" data-mainview="${n.view}">
-      <span class="ic">${n.ic}</span> ${n.label} ${n.badge&&n.badge!=='0'?`<span class="badge ${n.badgeClass||''}">${n.badge}</span>`:''}
+    <div class="nav-item ${state.mainView===n.view?'active':''}" data-mainview="${n.view}" title="${n.label}">
+      <span class="ic">${n.ic}</span> <span class="rail-label">${n.short||n.label}</span> ${n.badge&&n.badge!=='0'?`<span class="badge ${n.badgeClass||''}">${n.badge}</span>`:''}
     </div>
   `).join('');
   document.getElementById('logoutIcon').innerHTML = iconLogout;
@@ -1011,6 +1011,7 @@ function renderChrome(){
     `;
     renderStampButton();
   }
+  renderRailMe();
 
   const bnItems = [
     {ic:iconHome, label:'Übersicht', view:'auftraege'},
@@ -1285,6 +1286,7 @@ function jumpToOrder(orderId){
 
 function renderOtherView(view){
   const ov = document.getElementById('otherView');
+  ov.classList.toggle('db-view', view==='dashboard');
   if(view==='dashboard') return renderDashboardView(ov);
   if(view==='alle') return renderAlleAuftraege(ov);
   if(view==='hebebuehnen') return renderHebebuehnenView(ov);
@@ -1887,82 +1889,285 @@ document.addEventListener('change', (e)=>{
 });
 
 /* ---------- 12. Mechaniker-Dashboard ---------- */
-function renderDashboardView(ov){
-  const allTasks = orders.flatMap(o=>o.tasks);
-  const doneToday = allTasks.filter(t=>t.status==='done').length;
-  const openTasks = allTasks.filter(t=>t.status!=='done').length;
-  const totalPhotos = allTasks.reduce((s,t)=>s+((t.photos||[]).length)+(t.images||0),0);
-  const zusatzverkaeufe = allTasks.filter(t=>t.zusatzarbeit===true).length;
-  const istTimes = allTasks.filter(t=>t.istMin).map(t=>t.istMin);
-  const avgRepairTime = istTimes.length ? Math.round(istTimes.reduce((a,b)=>a+b,0)/istTimes.length) : null;
-  const totalActiveSec = allTasks.reduce((s,t)=>s+(t.timeStatus==='running'?currentElapsed(t):(t.elapsedSec||0)),0);
-  const productivity = Math.min(100, Math.round((doneToday/(allTasks.length||1))*100));
-
-  ov.innerHTML = `
-    <div class="ov-head"><div><h1>Mechaniker-Dashboard</h1><div class="sub">Deine Leistung im Überblick · heute</div></div></div>
-    <div class="dash-grid">
-      <div class="dash-card"><div class="dash-ic accent">${iconCheck}</div><div><div class="dash-val">${doneToday}</div><div class="dash-lbl">Aufgaben erledigt</div></div></div>
-      <div class="dash-card"><div class="dash-ic blue">${iconClock}</div><div><div class="dash-val">${formatSecs(totalActiveSec)}</div><div class="dash-lbl">Aktive Arbeitszeit</div></div></div>
-      <div class="dash-card"><div class="dash-ic amber">${iconWarn}</div><div><div class="dash-val">${openTasks}</div><div class="dash-lbl">Offene Aufgaben</div></div></div>
-      <div class="dash-card"><div class="dash-ic violet">${iconTrend}</div><div><div class="dash-val">${productivity}%</div><div class="dash-lbl">Produktivität</div></div></div>
-      <div class="dash-card"><div class="dash-ic green">${iconCamera}</div><div><div class="dash-val">${totalPhotos}</div><div class="dash-lbl">Fotos erstellt</div></div></div>
-      <div class="dash-card"><div class="dash-ic accent">${iconThumbUp}</div><div><div class="dash-val">${zusatzverkaeufe}</div><div class="dash-lbl">Zusatzverkäufe</div></div></div>
-    </div>
-
-    <div class="dash-row">
-      <div class="dash-panel">
-        <div class="dash-panel-head">Ø Reparaturzeit vs. Soll</div>
-        ${avgRepairTime===null ? `<div class="placeholder" style="padding:24px 10px">${iconClock}<p>Noch keine abgeschlossenen Zeiterfassungen vorhanden.</p></div>` : `
-          <div class="dash-bigstat">${avgRepairTime} Min</div>
-          <div class="dash-bars">
-            ${allTasks.filter(t=>t.istMin).slice(0,5).map(t=>{
-              const soll = parseDurationToMinutes(t.duration);
-              const pct = Math.min(100, Math.round((t.istMin/Math.max(soll,1))*100));
-              return `<div class="dash-bar-row"><span>${t.title}</span><div class="dash-bar-track"><div class="dash-bar-fill ${t.istMin>soll?'over':''}" style="width:${pct}%"></div></div><span class="dash-bar-val">${t.istMin}/${soll} Min</span></div>`;
-            }).join('')}
-          </div>
-        `}
-      </div>
-      <div class="dash-panel">
-        <div class="dash-panel-head">Aufträge nach Status</div>
-        <div class="dash-status-list">
-          ${['arbeit','pruefung','erledigt'].map(s=>{
-            const n = orders.filter(o=>o.status===s).length;
-            return `<div class="dash-status-row"><span class="status-pill dot ${s}">${statusMeta[s].label}</span><b>${n}</b></div>`;
-          }).join('')}
-        </div>
-      </div>
-    </div>
-
-    <div class="dash-panel" style="margin-top:14px;">
-      <div class="dash-panel-head dash-appt-head">Anstehende Termine
-        <div class="dash-appt-filter">${DASH_APPT_RANGES.map(r=>`<button type="button" class="dash-appt-chip ${dashApptRange()===r.key?'active':''}" data-apptrange="${r.key}">${r.label}<span>${apptsInRange(r.key).length}</span></button>`).join('')}</div>
-      </div>
-      <div class="dash-timeline dash-appt-list">
-        ${(()=>{
-          const range = dashApptRange();
-          const items = apptsInRange(range);
-          if(!items.length) return `<div class="dash-appt-empty">${range==='heute' ? 'Heute keine Termine.' : range==='woche' ? 'Diese Woche keine weiteren Termine.' : 'Nächste Woche noch keine Termine.'}</div>`;
-          let lastDay = '';
-          return items.map(a=>{
-            const dayHead = range!=='heute' && a.date!==lastDay ? `<div class="dash-appt-day">${escHtml(apptDayLabel(a.date))}</div>` : '';
-            lastDay = a.date;
-            return `${dayHead}
-            <div class="dash-tl-item ${a.past?'past':''}" ${a.order?`data-order="${a.order}"`:''}>
-              <div class="dash-tl-time">${a.time}</div>
-              <div class="dash-tl-dot ${a.cls}"></div>
-              <div class="dash-tl-body">
-                <div class="dash-tl-title">${escHtml(a.title)}</div>
-                <div class="dash-tl-sub">${escHtml(a.sub)}</div>
-              </div>
-              <span class="status-pill dot ${a.cls} tm-badge">${a.badge}</span>
-            </div>`;
-          }).join('');
-        })()}
-      </div>
-    </div>
-  `;
+/* ---------- Start-Dashboard (Design 12/2026) ----------
+   Kopf mit Begrüßung, Suche und Stempeluhr; „Jetzt in Arbeit“ mit Zeit und Schritten; Kennzahlen;
+   Als Nächstes, Hebebühnen, ALEX mit Terminen. Alles aus den vorhandenen Daten – nichts erfunden. */
+const DB_WD = ['Sonntag','Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag'];
+const DB_MON = ['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember'];
+const iconCheckCircle = svg('<circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 15.5 9.5"/>');
+const iconCircle = svg('<circle cx="12" cy="12" r="9"/>');
+const iconLoader = svg('<path d="M21 12a9 9 0 1 1-6.2-8.55"/>');
+const iconDbCoffee = svg('<path d="M17 8h1a4 4 0 0 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4z"/><line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/><line x1="14" y1="2" x2="14" y2="4"/>');
+const iconDbOpen = svg('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>');
+function dbMe(){ return state.currentUser ? state.currentUser.name : ''; }
+function dbFirstName(){ return String(dbMe()).trim().split(/\s+/)[0] || ''; }
+function dbGreeting(){ const h = new Date().getHours(); return h < 11 ? 'Guten Morgen' : h < 18 ? 'Guten Tag' : 'Guten Abend'; }
+function dbEyebrow(){ const d = new Date(); return `${DB_WD[d.getDay()]}, ${d.getDate()}. ${DB_MON[d.getMonth()]} · ${formatClock(d)}`; }
+function dbSollLabel(min){ if(!min) return ''; return min >= 60 ? `${Math.floor(min/60)}:${String(min%60).padStart(2,'0')} h` : `${min} Min`; }
+function dbPlate(plate, small){ const p = String(plate||'').trim(); if(!p || p==='–') return ''; return `<span class="db-plate${small?' sm':''}"><i>D</i><span>${escHtml(p)}</span></span>`; }
+function dbOrderSecs(o){ return (o.tasks||[]).reduce((s,t)=>s+currentElapsed(t),0); }
+function dbOrderSoll(o){ return (o.tasks||[]).reduce((s,t)=>s+parseDurationToMinutes(String(t.duration||'')),0); }
+function dbBayOf(o){ return o ? bays.find(b=>b.orderId===o.id && !b.offline) : null; }
+function dbLiftRaw(n){ const l = state.base44Data && Array.isArray(state.base44Data.lifts) ? state.base44Data.lifts.find(x=>x.lift_number===n) : null; return l || null; }
+// Aktueller Auftrag: laufende Zeit (von mir) → pausierte Zeit → Aufgabe „in Arbeit“ → erster offener Auftrag in Arbeit
+function dbCurrent(){
+  const me = dbMe();
+  const active = orders.filter(o=>o.status!=='erledigt');
+  const mineTimer = t => !t._timerBy || !me || t._timerBy===me;
+  for(const o of active){ const t = o.tasks.find(t=>t.timeStatus==='running' && mineTimer(t)); if(t) return { o, t }; }
+  // Nach „Schritt abschließen“ im selben Auftrag weitermachen, statt zum nächsten Fahrzeug zu springen
+  const last = state.dbLastOrderId ? active.find(o=>o.id===state.dbLastOrderId) : null;
+  if(last){ const t = last.tasks.find(t=>t.status!=='done'); if(t) return { o:last, t }; }
+  for(const o of active){ const t = o.tasks.find(t=>t.timeStatus==='paused' && t.status!=='done'); if(t) return { o, t }; }
+  for(const o of active.filter(o=>o.status==='arbeit')){ const t = o.tasks.find(t=>t.status==='progress'); if(t) return { o, t }; }
+  const o = active.find(o=>o.status==='arbeit' && o.tasks.some(t=>t.status!=='done'));
+  return o ? { o, t: o.tasks.find(t=>t.status!=='done') } : null;
 }
+function dbHero(){
+  const cur = dbCurrent();
+  if(!cur){
+    const next = orders.find(o=>o.status==='arbeit');
+    return `<div class="db-hero"><div class="db-hero-meta"><span class="db-pill"><i></i>Bereit</span></div>
+      <div class="db-hero-empty"><b>Gerade kein Auftrag in Arbeit</b>
+      <p>${next ? 'Öffne deine Aufträge und starte die nächste Aufgabe – die Zeit läuft dann hier mit.' : 'Dir ist gerade kein offener Auftrag zugewiesen. Neue Aufträge erscheinen hier automatisch.'}</p>
+      <button type="button" class="db-btn primary" data-db="all" style="flex:0 0 auto">${iconGrid} Meine Aufträge</button></div></div>`;
+  }
+  const { o, t } = cur;
+  const bay = dbBayOf(o);
+  const run = t && t.timeStatus==='running';
+  const paused = t && t.timeStatus==='paused';
+  const soll = dbOrderSoll(o);
+  const custBits = [o.desc ? escHtml(o.desc) : (o.tasks.slice(0,2).map(x=>escHtml(x.title)).join(' + ')), o.customer && o.customer!=='–' ? `Kunde: ${escHtml(o.customer)}` : ''].filter(Boolean).join(' · ');
+  const steps = o.tasks.slice(0,5).map(x=>{
+    const now = t && x.id===t.id;
+    const cls = x.status==='done' ? 'done' : now ? ('now' + (run ? ' run' : '')) : '';
+    const ic = x.status==='done' ? iconCheckCircle : now ? iconLoader : iconCircle;
+    return `<div class="db-step ${cls}">${ic}<span>${escHtml(x.title)}</span></div>`;
+  }).join('') + (o.tasks.length>5 ? `<div class="db-step"><span>+ ${o.tasks.length-5} weitere</span></div>` : '');
+  const primary = !t ? `${iconDbOpen} Auftrag öffnen`
+    : run ? `${iconCheck} Schritt abschließen`
+    : paused ? `${iconPlay} Weiter: ${escHtml(t.title)}`
+    : `${iconPlay} Starten: ${escHtml(t.title)}`;
+  return `<div class="db-hero" data-dborder="${escHtml(o.id)}" data-dbtask="${t?escHtml(t.id):''}">
+    <div class="db-hero-meta">
+      <span class="db-pill ${paused?'paused':''}"><i></i>${run ? 'Jetzt in Arbeit' : paused ? 'Pausiert' : 'Als Nächstes'}</span>
+      <span class="db-mono">AUFTRAG #${escHtml(o.orderNumber)}${bay ? ` · BÜHNE ${bay.n}` : ''}</span>
+    </div>
+    <div class="db-hero-main">
+      <div class="db-hero-car">
+        <div class="db-hero-name"><b>${escHtml(o.vehicle || 'Fahrzeug')}</b>${dbPlate(o.plate)}</div>
+        <div class="db-hero-desc">${custBits}</div>
+      </div>
+      <div class="db-hero-time"><b id="dbJobTime">${formatSecs(dbOrderSecs(o))}</b><span>${soll ? `von ${dbSollLabel(soll)} Soll` : 'Arbeitszeit'}</span></div>
+    </div>
+    <div class="db-bar"><div style="width:${Math.max(0,Math.min(100,o.progress||0))}%"></div></div>
+    <div class="db-steps">${steps}</div>
+    <div class="db-actions">
+      <button type="button" class="db-btn primary" data-db="step">${primary}</button>
+      <button type="button" class="db-btn side" data-db="photo">${iconCamera} Foto</button>
+      <button type="button" class="db-btn side" data-db="open">${iconDbOpen} Auftrag</button>
+    </div>
+  </div>`;
+}
+function dbKpis(){
+  const allTasks = orders.flatMap(o=>o.tasks);
+  const done = allTasks.filter(t=>t.status==='done').length;
+  const open = allTasks.filter(t=>t.status!=='done').length;
+  const inWork = allTasks.filter(t=>t.status==='progress').length;
+  const photos = allTasks.reduce((s,t)=>s+((t.photos||[]).length)+(t.images||0),0);
+  const zusatz = allTasks.filter(t=>t.zusatzarbeit===true).length;
+  const activeSec = allTasks.reduce((s,t)=>s+currentElapsed(t),0);
+  const prod = Math.min(100, Math.round((done/(allTasks.length||1))*100));
+  const k = (label, ic, icCls, val, sub, subCls) => `<div class="db-kpi"><div class="db-kpi-top">${label}<span class="${icCls}">${ic}</span></div><div class="db-kpi-val"><b>${val}</b><span class="${subCls||''}">${sub}</span></div></div>`;
+  return `<div class="db-kpis">
+    ${k('Erledigt heute', iconCheckCircle, 'c-ok', done, `von ${allTasks.length} Aufgaben`, 'ok')}
+    ${k('Produktivität', iconTrend, 'c-violet', `${prod} %`, `<span id="dbActiveTime">${formatSecs(activeSec)}</span> aktiv`, '')}
+    ${k('Offene Aufgaben', iconWarn, 'c-warn', open, inWork ? `${inWork} in Arbeit` : 'keine läuft', inWork ? 'warn' : '')}
+    ${k('Zusatzverkäufe', iconThumbUp, 'c-violet', zusatz, `${photos} Fotos erstellt`, '')}
+  </div>`;
+}
+function dbNext(){
+  const cur = dbCurrent();
+  const cnt = s => orders.filter(o=>o.status===s).length;
+  const nA = cnt('arbeit'), nW = cnt('pruefung'), nE = cnt('erledigt');
+  const today = apptsInRange('heute');
+  const nowHM = formatClock(Date.now());
+  const rows = [];
+  const usedOrders = new Set(cur ? [cur.o.id] : []);
+  today.filter(a=>!a.past || a.time >= nowHM).forEach(a=>{
+    const o = a.order ? orders.find(x=>String(x.orderNumber)===String(a.order)) : null;
+    if(o) usedOrders.add(o.id);
+    rows.push({ time:a.time, title: o ? `${o.vehicle} · ${o.plate}` : a.title, sub: o ? a.title : a.sub, tag:'Termin', tagCls:'green', order:o ? o.id : null, past:a.past });
+  });
+  orders.filter(o=>!usedOrders.has(o.id) && o.status!=='erledigt').forEach(o=>{
+    rows.push({ time:'#'+o.orderNumber, small:true, title:`${o.vehicle} · ${o.plate}`, sub: o.desc || (o.tasks[0] ? o.tasks[0].title : o.customer),
+      tag: o.status==='pruefung' ? (o._b44StatusLabel || 'Wartet') : 'In Arbeit', tagCls: o.status==='pruefung' ? 'amber' : 'violet', order:o.id });
+  });
+  orders.filter(o=>!usedOrders.has(o.id) && o.status==='erledigt' && o._b44Status==='abholbereit').forEach(o=>{
+    rows.push({ time:'#'+o.orderNumber, small:true, title:`${o.vehicle} · ${o.plate}`, sub:o.customer, tag:'Bereit', tagCls:'green', order:o.id });
+  });
+  const list = rows.slice(0,6);
+  return `<div class="db-card">
+    <div class="db-card-head"><h2>Als Nächstes</h2><button type="button" class="db-link" data-db="all">Alle ${orders.length} →</button></div>
+    <div class="db-stack">${nA?`<div style="flex:${nA};background:#8b5cf6"></div>`:''}${nW?`<div style="flex:${nW};background:#f59e0b"></div>`:''}${nE?`<div style="flex:${nE};background:#22c55e"></div>`:''}</div>
+    <div class="db-legend"><span><i style="background:#8b5cf6"></i>${nA} in Arbeit</span><span><i style="background:#f59e0b"></i>${nW} wartet</span><span><i style="background:#22c55e"></i>${nE} erledigt</span></div>
+    <div class="db-list">${list.length ? list.map(r=>`<div class="db-row ${r.past?'past':''}" ${r.order?`data-dbjump="${escHtml(r.order)}"`:''}>
+        <span class="db-row-time ${r.small?'small':''}">${escHtml(r.time)}</span>
+        <div class="db-row-main"><b>${escHtml(r.title)}</b><span>${escHtml(r.sub||'')}</span></div>
+        <span class="db-tag ${r.tagCls}">${escHtml(r.tag)}</span></div>`).join('') : `<div class="db-empty">Heute steht nichts weiter an.</div>`}</div>
+  </div>`;
+}
+function dbBays(){
+  const me = dbMe();
+  const list = bays.slice(0,8);
+  const busy = bays.filter(b=>!b.offline && b.orderId && orders.some(o=>o.id===b.orderId)).length;
+  const usable = bays.filter(b=>!b.offline).length;
+  const pct = usable ? Math.round(busy/usable*100) : 0;
+  const free = bays.find(b=>!b.offline && !(b.orderId && orders.some(o=>o.id===b.orderId)));
+  const cards = list.map(b=>{
+    if(b.offline) return `<div class="db-bay off"><small>BÜHNE ${b.n}</small><b>Außer Betrieb</b><span>nicht verfügbar</span></div>`;
+    const o = b.orderId ? orders.find(x=>x.id===b.orderId) : null;
+    if(!o) return `<div class="db-bay free"><small>BÜHNE ${b.n}</small><b>Frei</b><span>bereit für den nächsten Auftrag</span></div>`;
+    const raw = dbLiftRaw(b.n);
+    const mech = raw && raw.assigned_mechanic ? String(raw.assigned_mechanic) : '';
+    const mine = !!me && (mech ? mech===me : (dbCurrent() && dbCurrent().o.id===o.id));
+    const wait = o.status==='pruefung';
+    const who = mech ? mech.split(' ')[0] : '';
+    const sub = wait ? (o._b44StatusLabel || 'Wartet') : [who, b.remainingMin!=null ? `noch ${b.remainingMin} Min` : `${o.progress||0} %`].filter(Boolean).join(' · ');
+    return `<div class="db-bay ${mine?'mine':wait?'wait':''}" data-dbjump="${escHtml(o.id)}"><small>BÜHNE ${b.n}${mine?' · DU':''}</small><b>${escHtml(o.vehicle)}</b><span>${escHtml(sub)}</span></div>`;
+  }).join('');
+  return `<div class="db-card">
+    <div class="db-card-head"><h2>Hebebühnen</h2><span class="db-mono">${busy}/${usable} BELEGT</span></div>
+    ${bays.length ? `<div class="db-bays">${cards}</div>` : `<div class="db-empty">Noch keine Hebebühnen angelegt.</div>`}
+    ${bays.length ? `<div class="db-util">
+      <div class="db-util-row"><span>Auslastung jetzt</span><b>${pct} %</b></div>
+      <div class="db-bar"><div style="width:${pct}%"></div></div>
+      <div class="db-util-row"><span>Nächste freie Bühne</span>${free ? `<em>Bühne ${free.n} · jetzt</em>` : `<span>alle belegt</span>`}</div>
+      ${bays.length>8 ? `<button type="button" class="db-link" data-db="bays" style="align-self:flex-start">Alle ${bays.length} Bühnen →</button>` : ''}
+    </div>` : ''}
+  </div>`;
+}
+function dbAlex(){
+  const range = dashApptRange();
+  const items = apptsInRange(range);
+  const todayN = apptsInRange('heute').length;
+  let lastDay = '';
+  const rows = items.slice(0,8).map(a=>{
+    const day = range!=='heute' && a.date!==lastDay ? `<div class="db-appt-day">${escHtml(apptDayLabel(a.date))}</div>` : '';
+    lastDay = a.date;
+    const o = a.order ? orders.find(x=>String(x.orderNumber)===String(a.order)) : null;
+    const who = (a.sub||'').split(' · ')[0] || '';
+    return `${day}<div class="db-appt ${a.past?'past':''}" ${o?`data-dbjump="${escHtml(o.id)}"`:''}>
+      <span class="db-ini">${escHtml(who && who!=='Kein Kunde verknüpft' ? initials(who) : '–')}</span>
+      <div class="db-row-main"><b>${escHtml(a.title)}</b><span>${escHtml(a.sub)}</span></div>
+      <span class="db-appt-time">${escHtml(a.time)}</span></div>`;
+  }).join('');
+  return `<div class="db-card db-alex">
+    <div class="db-alex-head">${alexAvatar(40)}<div><b>ALEX · Termine</b><small>${navigator.onLine===false ? 'offline – lokales Wissen' : 'bereit für deine Fragen'}</small></div>
+      <div class="db-alex-count"><b>${todayN}</b>heute</div></div>
+    <div class="db-chips">${DASH_APPT_RANGES.map(r=>`<button type="button" class="dash-appt-chip ${range===r.key?'active':''}" data-apptrange="${r.key}">${r.label}<span>${apptsInRange(r.key).length}</span></button>`).join('')}</div>
+    <div class="db-appts">${rows || `<div class="db-empty">${range==='heute' ? 'Heute keine Termine.' : range==='woche' ? 'Diese Woche keine weiteren Termine.' : 'Nächste Woche noch keine Termine.'}</div>`}</div>
+    <button type="button" class="db-ask" data-db="alex">${iconMic} ALEX etwas fragen</button>
+  </div>`;
+}
+function dbDuty(){
+  const a = state.attendance;
+  if(!a || a.loading) return `<div class="db-duty off" id="dbDuty"><span class="db-duty-dot"></span><div class="db-duty-txt"><span>Stempeluhr</span><b>…</b></div></div>`;
+  if(a.error) return `<div class="db-duty off" id="dbDuty"><span class="db-duty-dot"></span><div class="db-duty-txt"><span>Stempeluhr</span><b>nicht erreichbar</b></div><button type="button" class="db-duty-btn" data-db="stamp">Erneut</button></div>`;
+  if(a.open){
+    const since = Date.parse(a.open.clock_in);
+    return `<div class="db-duty" id="dbDuty"><span class="db-duty-dot"></span><div class="db-duty-txt"><span>Im Dienst seit ${formatClock(since)}</span><b id="dbDutyTime">${formatSecs((Date.now()-since)/1000)}</b></div><button type="button" class="db-duty-btn" data-db="stamp">${iconDbCoffee} Gehen</button></div>`;
+  }
+  return `<div class="db-duty off" id="dbDuty"><span class="db-duty-dot"></span><div class="db-duty-txt"><span>Nicht eingestempelt</span><b>–:–</b></div><button type="button" class="db-duty-btn in" data-db="stamp">Kommen</button></div>`;
+}
+function renderDashboardView(ov){
+  // Automatische Aktualisierung darf eine laufende Suche nicht wegwischen
+  const prevQ = document.getElementById('dbSearch'); const keepQ = prevQ ? prevQ.value : ''; const hadFocus = prevQ && document.activeElement===prevQ;
+  ov.innerHTML = `<div class="db">
+    <header class="db-head">
+      <div class="db-hello"><div class="db-eyebrow" id="dbEyebrow">${escHtml(dbEyebrow())}</div><div class="db-title">${dbGreeting()}${dbFirstName() ? ', ' + escHtml(dbFirstName()) : ''}</div></div>
+      <div class="db-search"><label class="db-search-box">${iconSearch}<input id="dbSearch" type="search" autocomplete="off" placeholder="Kennzeichen, Kunde …" aria-label="Auftrag suchen"></label><div class="db-search-res" id="dbSearchRes" style="display:none"></div></div>
+      ${dbDuty()}
+    </header>
+    <section class="db-top">${dbHero()}${dbKpis()}</section>
+    <section class="db-bottom">${dbNext()}${dbBays()}${dbAlex()}</section>
+  </div>`;
+  if(keepQ){ const q = document.getElementById('dbSearch'); q.value = keepQ; if(hadFocus){ q.focus(); dbSearchRender(keepQ); } }
+}
+function dbRenderDuty(){ const el = document.getElementById('dbDuty'); if(el) el.outerHTML = dbDuty(); }
+function dbSearchRender(q){
+  const box = document.getElementById('dbSearchRes'); if(!box) return;
+  const s = String(q||'').trim().toLowerCase().replace(/\s+/g,' ');
+  if(!s){ box.style.display='none'; box.innerHTML=''; return; }
+  const norm = x => String(x||'').toLowerCase().replace(/[\s-]/g,'');
+  const hits = orders.filter(o=>[o.plate,o.customer,o.vehicle,o.orderNumber].some(v=>String(v||'').toLowerCase().includes(s) || norm(v).includes(norm(s)))).slice(0,8);
+  box.innerHTML = hits.length ? hits.map(o=>`<div class="db-search-hit" data-dbjump="${escHtml(o.id)}"><b>${escHtml(o.vehicle)} · ${escHtml(o.plate)}</b><span>#${escHtml(o.orderNumber)} · ${escHtml(o.customer)} · ${escHtml(statusText(o))}</span></div>`).join('')
+    : `<div class="db-search-none">Kein Auftrag gefunden.</div>`;
+  box.style.display='block';
+}
+function dbSelect(o,t){ state.selectedOrderId = o.id; state.selectedTaskId = t ? t.id : (o.tasks[0] && o.tasks[0].id); state.worklistTab = o.status; state.detailTab = 'aufgaben'; }
+function dbOpenOrder(o,t){ jumpToOrder(o.id); if(t){ state.selectedTaskId = t.id; try{ renderDetail(); }catch(_){} } }
+function dbStep(o,t){
+  if(!t){ dbOpenOrder(o); return; }
+  dbSelect(o,t);
+  state.dbLastOrderId = o.id;
+  if(t.timeStatus==='running'){
+    t.elapsedSec = currentElapsed(t); t.timeStatus='done'; t.startedAt=null; t._timerChangedAt=Date.now();
+    t.istMin = Math.max(1, Math.round(t.elapsedSec/60));
+    stopWorktime(t);
+    try{ completeTask(o,t); }catch(e){ console.warn(e); }
+    showUpdateToast(`„${t.title}“ erledigt.`);
+  } else {
+    t.timeStatus='running'; t.startedAt=Date.now(); t._timerChangedAt=Date.now();
+    if(t.status==='open'){ t.status='progress'; t.statusLabel='In Arbeit'; }
+    startWorktime(t);
+    if(t.status==='progress') saveTaskStatus(t);
+  }
+  renderChrome();
+  if(state.mainView==='dashboard') renderOtherView('dashboard');
+}
+function dbHeroTarget(){
+  const h = document.querySelector('.db-hero[data-dborder]'); if(!h) return null;
+  const o = orders.find(x=>x.id===h.dataset.dborder); if(!o) return null;
+  return { o, t: o.tasks.find(x=>x.id===h.dataset.dbtask) || null };
+}
+document.addEventListener('click', e=>{
+  const tgt = e.target; if(!tgt || !tgt.closest) return;
+  // Profil-Menü in der Navigationsleiste
+  const foot = document.getElementById('sidebarFoot');
+  if(tgt.closest('#railMeBtn')){ const open = !foot.classList.contains('open'); foot.classList.toggle('open', open); tgt.closest('#railMeBtn').setAttribute('aria-expanded', String(open)); return; }
+  if(foot && foot.classList.contains('open') && (!tgt.closest('#railPop') || tgt.closest('#switchUserBtn, #logoutBtn'))){ foot.classList.remove('open'); const b = document.getElementById('railMeBtn'); if(b) b.setAttribute('aria-expanded','false'); }
+  if(state.mainView!=='dashboard') return;
+  const res = document.getElementById('dbSearchRes');
+  if(res && res.style.display==='block' && !tgt.closest('.db-search')) res.style.display='none';
+  const jump = tgt.closest('[data-dbjump]');
+  if(jump){ const o = orders.find(x=>x.id===jump.dataset.dbjump); if(o) dbOpenOrder(o); return; }
+  const act = tgt.closest('[data-db]'); if(!act) return;
+  const a = act.dataset.db;
+  if(a==='all'){ setMainView('auftraege'); return; }
+  if(a==='bays'){ setMainView('hebebuehnen'); return; }
+  if(a==='alex'){ openAlexPanel(null); return; }
+  if(a==='stamp'){ onStampClick(); return; }
+  const cur = dbHeroTarget(); if(!cur) return;
+  if(a==='step'){ dbStep(cur.o, cur.t); return; }
+  if(a==='open'){ dbOpenOrder(cur.o, cur.t); return; }
+  if(a==='photo'){ dbOpenOrder(cur.o, cur.t); document.getElementById('cameraFileInput').click(); return; }
+});
+document.addEventListener('input', e=>{ if(e.target && e.target.id==='dbSearch') dbSearchRender(e.target.value); });
+document.addEventListener('keydown', e=>{
+  if(e.key==='Escape'){ const f = document.getElementById('sidebarFoot'); if(f) f.classList.remove('open'); const r = document.getElementById('dbSearchRes'); if(r) r.style.display='none'; }
+  if(e.key==='Enter' && e.target && e.target.id==='dbSearch'){ const first = document.querySelector('#dbSearchRes [data-dbjump]'); if(first) first.click(); }
+});
+// Uhr, Arbeitszeit und Stempeluhr im Dashboard jede Sekunde nachführen (ohne die Seite neu aufzubauen)
+setInterval(()=>{
+  if(state.mainView!=='dashboard' || !state.currentUser) return;
+  const eb = document.getElementById('dbEyebrow'); if(eb){ const t = dbEyebrow(); if(eb.textContent!==t) eb.textContent = t; }
+  const cur = dbHeroTarget();
+  const jt = document.getElementById('dbJobTime'); if(jt && cur) jt.textContent = formatSecs(dbOrderSecs(cur.o));
+  const at = document.getElementById('dbActiveTime'); if(at) at.textContent = formatSecs(orders.flatMap(o=>o.tasks).reduce((s,t)=>s+currentElapsed(t),0));
+  const dt = document.getElementById('dbDutyTime'); const a = state.attendance;
+  if(dt && a && a.open) dt.textContent = formatSecs((Date.now()-Date.parse(a.open.clock_in))/1000);
+}, 1000);
 
 /* ---------- 10. Live-Hebebühnen-Übersicht ---------- */
 let bays = [
@@ -7041,6 +7246,16 @@ function renderStampButton(){
   if(!el){ el = document.createElement('button'); el.id='stampBtn'; el.type='button'; el.className='stamp-btn'; el.onclick = onStampClick; row.after(el); }
   const l = stampLabel();
   el.className = 'stamp-btn ' + l.cls; el.disabled = !!l.disabled; el.textContent = l.text;
+  renderRailMe();
+  if(state.mainView==='dashboard') dbRenderDuty();
+}
+// Profil-Knopf unten in der Navigationsleiste: Initialen + Punkt (grün = eingestempelt)
+function renderRailMe(){
+  const b = document.getElementById('railMeBtn'); if(!b) return;
+  if(!state.currentUser){ b.innerHTML = ''; return; }
+  const a = state.attendance;
+  b.innerHTML = `${escHtml(initials(state.currentUser.name))}<span class="rail-me-dot ${a && a.open ? 'in' : ''}"></span>`;
+  b.title = `${state.currentUser.name} · ${a && a.open ? 'eingestempelt' : 'nicht eingestempelt'}`;
 }
 async function attendanceRefresh(){
   if(!state.currentUser || !state.sessionToken) return;
