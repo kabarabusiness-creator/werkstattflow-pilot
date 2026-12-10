@@ -73,12 +73,13 @@ function wrap(raw, evt) {
   const opened = new Promise((res, rej) => { raw.once(evt, res); raw.once('error', rej); });
   return { readable, writable, opened, close: async () => raw.destroy(), startTls: () => { raw.off('data', onData); raw.removeAllListeners('end'); return wrap(tls.connect({ socket: raw, rejectUnauthorized: false }), 'secureConnect'); } };
 }
-setMailConnect(({ hostname, port }, { secureTransport }) => {
+const connectFn = ({ hostname, port }, { secureTransport }) => {
   const p = ROUTES[`${hostname}:${port}`];
   if (!p) { const s = net.connect({ host: '127.0.0.1', port: 1 }); return wrap(s, 'connect'); }
   const raw = secureTransport === 'on' ? tls.connect({ host: '127.0.0.1', port: p, rejectUnauthorized: false }) : net.connect({ host: '127.0.0.1', port: p });
   return wrap(raw, secureTransport === 'on' ? 'secureConnect' : 'connect');
-});
+};
+setMailConnect(connectFn);
 
 // ---------- Worker-Umgebung ----------
 class HttpError extends Error { constructor(status, code, extra) { super(code); this.status = status; this.code = code; this.extra = extra || {}; } }
@@ -115,6 +116,25 @@ async function run(label, conn) {
   ok(r.unread === 4, 'ungelesen: ' + r.unread + (r.error ? ' ' + JSON.stringify(r.error) : ''));
   r = await call('mailStatus', {}, staff);
   ok(r.can_use && !r.can_manage, 'Mitarbeiter sieht geteiltes Postfach');
+  r = await call('mailStatus', { quick: true });
+  ok(r.connected && r.can_use && r.unread === 4 && !r.pending, 'Schnellabfrage liefert Zähler aus dem Zwischenspeicher');
+  _internal.unreadCache.clear();
+  r = await call('mailStatus', { quick: true });
+  ok(r.connected && r.unread === null && r.pending === true, 'Schnellabfrage ohne Zwischenspeicher: sofort, Zähler folgt');
+  r = await call('mailStatus', {});
+  ok(r.unread === 4, 'volle Abfrage füllt den Zähler wieder');
+  // Mailserver hängt: Antwort kommt trotzdem schnell, letzter Zähler bleibt, kein Warnpunkt
+  _internal.setStatusTimeout(300);
+  setMailConnect(() => ({ opened: new Promise(() => {}), readable: new ReadableStream(), writable: new WritableStream(), close: async () => {} }));
+  let t0 = Date.now();
+  r = await call('mailStatus', { fresh: true });
+  ok(Date.now() - t0 < 2000 && r.unread === 4 && !r.error, `hängender Mailserver: ${Date.now() - t0} ms, Zähler ${r.unread}`);
+  _internal.unreadCache.clear();
+  t0 = Date.now();
+  r = await call('mailStatus', { fresh: true });
+  ok(Date.now() - t0 < 2000 && r.unread === null && r.error && r.error.kind === 'timeout', 'hängender Mailserver ohne Zähler: Hinweis statt Warten');
+  setMailConnect(connectFn); _internal.setStatusTimeout(8000);
+  await call('mailStatus', { fresh: true });
 
   r = await call('mailFolders', {});
   const roles = Object.fromEntries(r.folders.map(f => [f.role || f.name, f.path]));

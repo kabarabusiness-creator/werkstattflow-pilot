@@ -20,6 +20,7 @@ const MAX_SEND_ATTACH = 18 * 1024 * 1024;
 const IMAP_PORTS = new Set([993, 143]);
 const SMTP_PORTS = new Set([465, 587, 2525]);
 const unreadCache = new Map();
+let STATUS_TIMEOUT_MS = 8000;
 
 class MailError extends Error {
   constructor(kind, message, detail) { super(message || kind); this.kind = kind; this.detail = detail || ''; }
@@ -643,14 +644,28 @@ export async function handleMail(name, body, c) {
     if (!canUse) return { ok: true, connected: true, can_use: false, can_manage: canManage, email: cfg.email };
     const hit = unreadCache.get(code);
     let unread = null; let error = null;
+    // quick: nur Verbindungsstand ohne Anmeldung am Mailserver – damit das Symbol sofort erscheint
+    if (body.quick) return { ok: true, connected: true, can_use: true, can_manage: canManage, unread: hit ? hit.unread : null, error: hit ? hit.error : null, pending: !hit, config: publicCfg(cfg) };
     if (hit && Date.now() - hit.ts < 60_000 && !body.fresh) ({ unread, error } = hit);
     else {
-      let imap;
-      try {
-        imap = await Imap.open(cfg, await decryptPass(env, code, cfg.secret));
+      let imap; let late = false;
+      // Abmelden im Hintergrund – die Antwort wartet nicht darauf
+      const bye = x => { const q = x.logout().catch(() => {}); if (c.bg) c.bg(q); };
+      const count = async () => {
+        const conn = await Imap.open(cfg, await decryptPass(env, code, cfg.secret));
+        if (late) { bye(conn); return; }
+        imap = conn;
         const res = await imap.cmd('STATUS INBOX (UNSEEN)');
-        for (const r of res) { const m = /UNSEEN (\d+)/i.exec(r.text); if (m) unread = Number(m[1]); }
-      } catch (e) { error = e instanceof MailError ? { kind: e.kind, message: e.message } : { kind: 'error', message: 'Postfach nicht erreichbar.' }; } finally { if (imap) await imap.logout(); }
+        let n = null;
+        for (const r of res) { const m = /UNSEEN (\d+)/i.exec(r.text); if (m) n = Number(m[1]); }
+        if (!late) unread = n;
+      };
+      try {
+        // langsame Mailserver bremsen das Dashboard nicht länger als 8 Sekunden
+        await withTimeout(count(), STATUS_TIMEOUT_MS, () => new MailError('timeout', 'Der Mailserver antwortet gerade langsam.'));
+      } catch (e) { error = e instanceof MailError ? { kind: e.kind, message: e.message } : { kind: 'error', message: 'Postfach nicht erreichbar.' }; } finally { late = true; if (imap) bye(imap); }
+      // bei Zeitüberschreitung den letzten bekannten Zähler behalten
+      if (unread == null && hit && hit.unread != null && error && error.kind === 'timeout') { unread = hit.unread; error = null; }
       unreadCache.set(code, { ts: Date.now(), unread, error });
     }
     return { ok: true, connected: true, can_use: true, can_manage: canManage, unread, error, config: publicCfg(cfg) };
@@ -890,4 +905,4 @@ function checkAttachments(list, HttpError) {
 }
 
 // für Tests
-export const _internal = { tokenize, classifyFolders, snippet, parseHeaders, qpEncode, encodeWord, Imap };
+export const _internal = { tokenize, classifyFolders, snippet, parseHeaders, qpEncode, encodeWord, Imap, unreadCache, setStatusTimeout: ms => { STATUS_TIMEOUT_MS = ms; } };

@@ -786,7 +786,7 @@ export async function handleFunction(name, body, c) {
       countUsage('photos', 1, code);
       return { file_url: 'kv:' + key, file_name: fname, content_type: ct, size: bytes.length, sha256: hash };
     };
-    return handleMail(name, body, { env, db, user, code, h: { HttpError, rateLimit }, storeReceipt });
+    return handleMail(name, body, { env, db, user, code, h: { HttpError, rateLimit }, storeReceipt, bg });
   }
 
   // Belege (Eingangsrechnungen, Quittungen) privat ablegen: nur die eigene Werkstatt kann sie abrufen, nie überschrieben
