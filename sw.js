@@ -32,7 +32,7 @@ async function precache() {
 }
 // Alles, was die aktuelle index.html braucht, ablegen; alte tablet.css/js-Versionen wegräumen
 async function cacheRefs(c, html) {
-  const refs = new Set(['assets/img/logo-wortmarke.png', 'assets/vendor/jsQR.js?v=1.4.0', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png']);
+  const refs = new Set(['assets/img/logo-wortmarke.png', 'assets/vendor/jsQR.js?v=1.4.0', 'assets/vendor/qr.js?v=1', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png']);
   for (const m of html.matchAll(/(?:href|src)="((?:tablet\.(?:css|js)|assets\/img\/|icons\/)[^"]*)"/g)) refs.add(m[1]);
   await Promise.all([...refs].map(async r => {
     try { if (await c.match(r)) return; const x = await fetch(r); if (x.ok) await c.put(r, x); } catch (_) {}

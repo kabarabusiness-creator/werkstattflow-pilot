@@ -314,6 +314,12 @@ function stripTireSet(t) {
   if (!Array.isArray(t.protocols)) return t;
   return { ...t, protocols: t.protocols.map(({ signature, ...p }) => ({ ...p, signed: !!signature })) };
 }
+function tabletTireRacks(list) {
+  const str = v => String(v == null ? '' : v).trim().slice(0, 20);
+  const int = (v, max) => { const n = parseInt(v, 10); return Number.isFinite(n) && n > 0 ? Math.min(n, max) : 0; };
+  return (Array.isArray(list) ? list : []).filter(r => r && str(r.hall) && str(r.rack)).slice(0, 300)
+    .map(r => ({ hall: str(r.hall), rack: str(r.rack), levels: int(r.levels, 12), compartments: int(r.compartments, 60) }));
+}
 function tabletTasks(tasks, services) {
   const svcById = new Map(services.map(s => [s.id, s]));
   const withCat = tasks.map(t => { const svc = t.service_id && svcById.get(t.service_id); return svc && svc.category ? { ...t, category: svc.category } : t; });
@@ -334,8 +340,9 @@ async function getTabletData(db, sess) {
   const orders = mine(by.Order).filter(o => !hidden.has(o.id));
   const orderIds = new Set(orders.map(o => o.id));
   const ws = by.Workshop.find(w => w.code === code) || {};
-  const [media, notes, vehiclesAll, defectsAll, approvalsAll] = await Promise.all([cachedList(db, 'MediaItem').catch(() => []), cachedList(db, 'InternalNote').catch(() => []),
-    cachedList(db, 'Vehicle').catch(() => []), cachedList(db, 'DefectReport').catch(() => []), cachedList(db, 'ApprovalRequest').catch(() => [])]);
+  const [media, notes, vehiclesAll, defectsAll, approvalsAll, profilesAll] = await Promise.all([cachedList(db, 'MediaItem').catch(() => []), cachedList(db, 'InternalNote').catch(() => []),
+    cachedList(db, 'Vehicle').catch(() => []), cachedList(db, 'DefectReport').catch(() => []), cachedList(db, 'ApprovalRequest').catch(() => []), cachedList(db, 'WorkshopProfile').catch(() => [])]);
+  const profile = profilesAll.find(p => p.workshop_code === code) || {};
   const vehicleInfo = tabletVehicleInfo(orders, mine(by.Order), mine(vehiclesAll), by.OrderTask);
   const tasks = tabletTasks(by.OrderTask.filter(t => (t.workshop_code === code || orderIds.has(t.order_id)) && !hidden.has(t.order_id)), by.Service);
   // Fotos/Notizen/Timer an einer zusammengeführten (ausgeblendeten) Aufgabe → an der sichtbaren Aufgabe zeigen
@@ -357,6 +364,8 @@ async function getTabletData(db, sess) {
     appointments: mine(by.Appointment),
     // Unterschriften aus Übergabeprotokollen bleiben im Dashboard – das Tablet bekommt nur die Eckdaten
     tire_sets: mine(by.TireSet).map(stripTireSet),
+    // Lagerplan (Regalgröße Ebenen × Fächer) aus dem Werkstattprofil – nur diese Eckdaten
+    tire_racks: tabletTireRacks(profile.tire_racks),
     // Fotos und Sprachberichte zu Aufgaben – damit sie nach Neuladen am Tablet wieder da sind
     task_media: media.filter(m => m.workshop_code === code && orderIds.has(m.order_id) && (m.media_type === 'foto' || !m.media_type))
       .slice(0, 2000).map(m => ({ id: m.id, order_id: m.order_id, task_id: remap(m.task_id), caption: m.caption || '', file_url: m.file_url, created_date: m.created_date })),

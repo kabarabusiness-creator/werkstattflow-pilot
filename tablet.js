@@ -580,6 +580,7 @@ async function loadFromBase44(){
   Object.keys(state.pendingQC||{}).forEach(id=>{ const o = orders.find(x=>x.id===id); if(o && Date.now()-state.pendingQC[id].ts > 5000) saveQC(o); else if(!o) delete state.pendingQC[id]; });
   state.b44Appointments = Array.isArray(data.appointments) ? data.appointments : [];
   state.tireSets = Array.isArray(data.tire_sets) ? data.tire_sets : null; // kommt mit getTabletData-Update
+  state.tireRacks = Array.isArray(data.tire_racks) ? data.tire_racks : []; // Regalgrößen aus dem Lagerplan im Büro
   state.apiUsers = data.employees.filter(e=>e.is_active).map(e => ({ id: e.id, name: e.name, email:'', role: e.role, active: 1 }));
   if(Array.isArray(data.lifts)){
     bays = data.lifts
@@ -1095,7 +1096,7 @@ const HELP_TEXTS = {
   benutzer:{ t:'Team.', d:'Alle aktiven Mitarbeiter dieser Werkstatt.', li:['Mitarbeiter anlegen, Rollen und PINs ändern geht im AutoLeitwerk-Dashboard.'] },
   auslastung:{ t:'Team-Auslastung.', d:'Verplante Zeit je Mitarbeiter, berechnet aus der geschätzten Dauer offener Aufgaben (8-Stunden-Tag).', li:['Über 100 % heißt: mehr Arbeit verplant, als an einem Tag schaffbar ist.'] },
   diagnose:{ t:'Fehlerspeicher auslesen.', d:'Mit einem Bluetooth-OBD-Adapter liest du Fehlercodes, FIN und Messwerte direkt aus dem Fahrzeug.', li:['Auftrag wählen, Adapter einstecken, Zündung an','„Fahrzeug verbinden“ – auf dem iPad in der App Bluefy öffnen','Ergebnis am Auftrag speichern, optional fürs Kundenportal freigeben'] },
-  reifenlager:{ t:'Eingelagerte Reifen.', d:'Hier findest du jeden eingelagerten Reifensatz mit Lagerplatz.', li:['Kunde, Kennzeichen oder Größe ins Suchfeld tippen','„Prüfen“ zeigt Sätze mit zu wenig Profil','Nach dem Messen Profil und Lagerplatz direkt aktualisieren'] },
+  reifenlager:{ t:'Eingelagerte Reifen.', d:'Hier findest du jeden eingelagerten Reifensatz mit Lagerplatz.', li:['Kunde, Kennzeichen oder Größe ins Suchfeld tippen','„Heute zu holen“ zeigt die Sätze für heutige Reifentermine','„Profil prüfen“ zeigt Sätze mit zu wenig Profil oder alter DOT','Nach dem Messen über „Neu messen“ Profil und Lagerplatz aktualisieren'] },
   support:{ t:'Hilfe.', d:'ALEX beantwortet Technikfragen sofort, bei Problemen mit der App erreichst du uns per E-Mail oder Telefon.' },
   einstellungen:{ t:'Einstellungen.', d:'Dein Profil und die App-Einstellungen auf diesem Tablet.', li:['„Erklärungen wieder anzeigen“ blendet alle Hilfe-Boxen erneut ein.'] },
 };
@@ -1557,81 +1558,227 @@ function tsAll(){ return Array.isArray(state.tireSets) ? state.tireSets : []; }
 const tsIsStored = t => ((t && t.status) || 'eingelagert') !== 'ausgelagert';
 function tsStored(){ return tsAll().filter(tsIsStored); }
 const TS_HISTORY = { einlagerung:'Eingelagert', auslagerung:'Ausgelagert', umlagerung:'Umgelagert', bearbeitung:'Bearbeitet', gebuehr:'Lagergebühr berechnet', protokoll:'Protokoll erstellt' };
+/* ---------- Reifenlager – Ansicht nach Claude Design „Tablet Reifenlager“ (12/2026) ----------
+   Kopf mit Suche und QR, Saison-Filter, Liste „Heute zu holen / Alle Sätze“, rechts Lagerplatz,
+   Regalplan (Belegung aus den eingelagerten Sätzen, Größe aus dem Lagerplan im Büro), Profiltiefe
+   je Rad und Aktionen. Alles aus den vorhandenen Daten – nichts erfunden. */
+const iconSun = svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>');
+const iconSunSnow = svg('<circle cx="8" cy="8" r="3"/><path d="M8 1.5V3M8 13v1.5M1.5 8H3M3.4 3.4l1 1M12.6 3.4l-1 1"/><path d="M17 11v11M12.2 13.8l9.6 5.4M12.2 19.2l9.6-5.4"/>');
+const iconMapPin = svg('<path d="M20 10c0 4.99-5.54 10.19-7.4 11.8a1 1 0 0 1-1.2 0C9.54 20.19 4 14.99 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>');
+const iconRuler = svg('<path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2M11.5 9.5l2-2M8.5 6.5l2-2M17.5 15.5l2-2"/>');
+const iconPrinter = svg('<path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/>');
+const iconPackageOpen = svg('<path d="M12 22v-9"/><path d="M15.17 2.21a1.67 1.67 0 0 1 1.63 0L21 4.57a1.93 1.93 0 0 1 0 3.36L8.82 14.79a1.66 1.66 0 0 1-1.64 0L3 12.43a1.93 1.93 0 0 1 0-3.36z"/><path d="M20 13v3.87a2.06 2.06 0 0 1-1.11 1.83l-6 3.08a1.93 1.93 0 0 1-1.78 0l-6-3.08A2.06 2.06 0 0 1 4 16.87V13"/><path d="M21 12.43a1.93 1.93 0 0 0 0-3.36L8.83 2.2a1.64 1.64 0 0 0-1.63 0L3 4.57a1.93 1.93 0 0 0 0 3.36l12.18 6.86a1.64 1.64 0 0 0 1.63 0z"/>');
+const iconLayers = svg('<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65M22 12.65l-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>');
+const TS_SEASON_UI = { sommer:{ l:'Sommer', ic:()=>iconSun, k:'sommer' }, winter:{ l:'Winter', ic:()=>iconSnowflake, k:'winter' }, ganzjahr:{ l:'Ganzjahr', ic:()=>iconSunSnow, k:'ganzjahr' } };
+const tsSeasonUi = t => TS_SEASON_UI[t && t.season] || { l:(t && t.season) || '–', ic:()=>iconTire, k:'sonst' };
+const TS_WHEEL_LABEL = { VL:'Vorne links', VR:'Vorne rechts', HL:'Hinten links', HR:'Hinten rechts' };
+
+// Halle, Regal, Ebene, Fach – aus den Einzelfeldern, sonst aus „A-01-03-01“ (wie im Büro)
+const tsStr = v => String(v==null ? '' : v).trim();
+const tsNormPart = v => { const s = tsStr(v); return /^\d+$/.test(s) ? String(Number(s)) : s.toUpperCase(); };
+function tsPlaceOf(t){
+  const parts = tsStr(t && t.storage_location).split('-');
+  const hall = tsStr(t.storage_hall) || parts[0] || '', rack = tsStr(t.storage_rack) || parts[1] || '';
+  const level = tsStr(t.storage_level) || parts[2] || '', comp = tsStr(t.storage_compartment) || parts[3] || '';
+  const n = v => /^\d+$/.test(v) ? Number(v) : null;
+  return { hall, rack, level, comp, levelNo:n(level), compNo:n(comp) };
+}
+const tsRackKey = (h, r) => tsNormPart(h) + '|' + tsNormPart(r);
+function tsCode(t){ const p = tsPlaceOf(t); return tsStr(t.storage_location) || [p.hall, p.rack, p.level, p.comp].filter(Boolean).join('-'); }
+// Regalgröße: eingestellt im Lagerplan (Büro), sonst aus der Belegung (mind. 4 Ebenen × 8 Fächer)
+function tsRackDims(hall, rack){
+  const cfg = (state.tireRacks || []).find(r => tsRackKey(r.hall, r.rack)===tsRackKey(hall, rack));
+  let maxL = 0, maxC = 0;
+  tsStored().forEach(t=>{ const p = tsPlaceOf(t); if(tsRackKey(p.hall, p.rack)!==tsRackKey(hall, rack)) return; if(p.levelNo) maxL = Math.max(maxL, p.levelNo); if(p.compNo) maxC = Math.max(maxC, p.compNo); });
+  let levels = Math.max((cfg && cfg.levels) || 0, maxL, cfg ? 1 : 4), comps = Math.max((cfg && cfg.compartments) || 0, maxC, cfg ? 1 : 8);
+  if(!cfg) comps = Math.ceil(comps/4)*4;
+  return { levels:Math.min(levels, 12), comps:Math.min(comps, 60) };
+}
+// Profil je Rad [VL, VR, HL, HR]; Altbestand mit nur einem Satzwert bekommt ihn für alle vier
+function tsTreadOf(t){
+  const list = tsTires(t);
+  const vals = TS_POS.map(([k])=> tsNum((list.find(x=>x.pos===k) || {}).tread_depth));
+  if(vals.every(v=>v===null)){ const legacy = tsNum(t.tread_depth); if(legacy!==null) return TS_POS.map(()=>legacy); }
+  return vals;
+}
+const tsRec = t => t.season==='sommer' ? 3 : 4;
+// Farbe wie im Design: unter Empfehlung rot, knapp darüber gelb, sonst grün
+const tsTreadCls = (d, t) => d===null ? 'none' : d < tsRec(t) ? 'red' : d < tsRec(t) + 1 ? 'amber' : 'ok';
+
+// Hinweise für die Anzeige zusammengefasst (statt je Rad einzeln): Profil unter 1,6 mm / unter Empfehlung, alte DOT
+function tsIssueSummary(t){
+  const rec = tsRec(t), list = tsTires(t), tr = tsTreadOf(t), legacy = !list.length, out = [];
+  const which = ps => ps.length===4 ? 'alle 4' : ps.join(', ');
+  const posOf = ok => TS_POS.map(([k],i)=>[k, tr[i]]).filter(([,v])=>v!==null && ok(v)).map(([k])=>k);
+  const bad = posOf(v=>v<1.6), low = posOf(v=>v>=1.6 && v<rec);
+  if(bad.length) out.push({ level:'red', text: legacy ? 'Profil unter 1,6 mm – nicht verkehrssicher' : `Unter 1,6 mm (${which(bad)}) – nicht verkehrssicher` });
+  if(low.length) out.push({ level:'amber', text: `Unter Empfehlung (${t.season==='sommer'?'Sommer':'Winter/Ganzjahr'} ≥ ${rec} mm${legacy?'':' · '+which(low)}) – Kunde ansprechen` });
+  const byDot = new Map();
+  list.forEach(x=>{ const a = tsDotAge(x.dot); if(a!==null && a>=6){ if(!byDot.has(x.dot)) byDot.set(x.dot, { a, ps:[] }); byDot.get(x.dot).ps.push(x.pos); } });
+  byDot.forEach((v, dot)=> out.push({ level: v.a>=10 ? 'red' : 'amber', text:`DOT ${dot} – ${Math.floor(v.a)} Jahre alt (${which(v.ps)}), prüfen` }));
+  if(t.condition==='abgefahren' && !out.length) out.push({ level:'red', text:'Zustand: abgefahren' });
+  return out.sort((a,b)=>(a.level==='red'?0:1)-(b.level==='red'?0:1));
+}
+
+// „Heute zu holen“: Reifentermin heute oder offener Auftrag mit Reifenarbeit für dasselbe Kennzeichen
+const TS_TIRE_WORK = /reifen|räder|raeder|radwechsel|rad wechsel|felge/i;
+const tsPlateKey = p => String(p||'').toUpperCase().replace(/[^A-Z0-9ÄÖÜ]/g,'');
+function tsTodayInfo(t){
+  if(!tsIsStored(t)) return null;
+  const k = tsPlateKey(t.license_plate); if(!k) return null;
+  const today = isoDay(new Date());
+  const appts = (state.b44Appointments || []).filter(a=> a.status!=='storniert' && a.status!=='abgeschlossen'
+    && String(a.appointment_date||'').slice(0,10)===today && tsPlateKey(a.license_plate)===k
+    && (a.appointment_type==='reifenwechsel' || TS_TIRE_WORK.test([a.service_name, a.notes, a.description].filter(Boolean).join(' '))));
+  if(appts.length){
+    const times = appts.map(a=>{ const m = String(a.time_slot||'').match(/\d{1,2}:\d{2}/); return m ? m[0].padStart(5,'0') : ''; }).filter(Boolean).sort();
+    return { kind:'termin', time: times[0] || '', label: times[0] ? `Heute ${times[0]} Uhr` : 'Heute' };
+  }
+  const o = orders.find(o=> o.status!=='erledigt' && tsPlateKey(o.plate)===k && (o.tasks||[]).some(x=>TS_TIRE_WORK.test(String(x.title||''))));
+  return o ? { kind:'auftrag', time:'', label:`Auftrag #${o.orderNumber} offen`, orderId:o.id } : null;
+}
+function tsTab(){
+  const n = tsStored().filter(tsTodayInfo).length;
+  if(!state.tireTab) state.tireTab = n ? 'heute' : 'alle';
+  return state.tireTab;
+}
+
 function tsFiltered(){
   const q = (state.tireSearch||'').toLowerCase().replace(/[\s-]/g,'');
+  const tab = q ? 'alle' : tsTab(); // Suche findet immer alle Sätze
   return tsAll().filter(t=>{
     const f = state.tireFilter || 'alle';
     if((f==='ausgelagert') === tsIsStored(t)) return false;
     if(f==='pruefen' && !tsCheckReason(t)) return false;
     if(['sommer','winter','ganzjahr'].includes(f) && t.season!==f) return false;
-    if(state.selectedLocation && (t.storage_hall||'–')!==state.selectedLocation) return false;
+    if(state.selectedLocation && (tsPlaceOf(t).hall || '–')!==state.selectedLocation) return false;
+    if(tab==='heute' && f!=='ausgelagert' && !tsTodayInfo(t)) return false;
     if(q){
       const hay = [t.customer_name,t.license_plate,t.vehicle_brand,t.vehicle_model,t.brand,t.model,t.size,t.storage_location,t.qr_code].join(' ').toLowerCase().replace(/[\s-]/g,'');
       if(!hay.includes(q)) return false;
     }
     return true;
-  }).sort((a,b)=>String(a.customer_name||'').localeCompare(String(b.customer_name||''),'de'));
+  }).sort((a,b)=>{
+    if(tab==='heute'){ const x = tsTodayInfo(a), y = tsTodayInfo(b); const c = String((x&&x.time)||'99').localeCompare(String((y&&y.time)||'99')); if(c) return c; }
+    return String(a.customer_name||'').localeCompare(String(b.customer_name||''),'de');
+  });
 }
 function tsListHtml(list){
-  if(!list.length) return `<div class="placeholder">${iconInbox}<b>Keine Treffer</b><p>Für diese Suche/diesen Filter ist kein Reifensatz eingelagert.</p></div>`;
+  if(!list.length){
+    const q = (state.tireSearch||'').trim();
+    const heute = !q && tsTab()==='heute' && (state.tireFilter||'alle')!=='ausgelagert';
+    return `<div class="rl2-empty">${iconInbox}<b>${q ? 'Kein Reifensatz gefunden' : heute ? 'Heute wird kein Satz gebraucht' : 'Keine Reifensätze'}</b><p>${q ? 'Anders schreiben oder per QR-Code suchen.' : heute ? 'Kein Reifentermin und kein offener Reifenauftrag zu einem eingelagerten Satz.' : 'Für diesen Filter ist kein Satz eingelagert.'}</p></div>`;
+  }
   return list.map(t=>{
-    const s = TS_SEASON[t.season] || {l:t.season||'–', c:'violet'};
-    const warn = tsCheckReason(t);
-    return `<div class="rl-tire ${t.id===state.selectedTireId?'selected':''}" data-tireset="${escHtml(t.id)}">
-      <div class="rl-tire-ic">${iconTire}</div>
-      <div class="rl-tire-info">
-        <div class="rl-tire-name">${escHtml(t.customer_name||'Ohne Kunde')}</div>
-        <div class="rl-tire-size">${escHtml([t.license_plate, t.size].filter(Boolean).join(' · ')||'–')}</div>
-        <span class="cat-chip ${s.c}">${s.l}</span>${!tsIsStored(t)?` <span class="cat-chip gray">ausgelagert</span>`:(warn?` <span class="cat-chip red">prüfen</span>`:'')}
-      </div>
-      <div class="rl-tire-right"><div class="rl-tire-qty">${t.quantity||4}x</div><div class="rl-tire-loc">${!tsIsStored(t) ? (t.removal_date ? 'seit '+escHtml(formatDateDE(t.removal_date)) : 'am Auto') : escHtml(t.storage_hall?`H${t.storage_hall}·R${t.storage_rack||'–'}`:(t.storage_location||'–'))}</div></div>
-    </div>`;
+    const s = tsSeasonUi(t), on = t.id===state.selectedTireId, stored = tsIsStored(t);
+    const today = tsTodayInfo(t), min = tsMinTread(t);
+    const cls = tsTreadCls(min, t);
+    return `<button type="button" class="rl2-row${on?' on':''}" data-tireset="${escHtml(t.id)}" aria-pressed="${on?'true':'false'}">
+      <span class="rl2-season ${s.k}" aria-hidden="true">${s.ic()}</span>
+      <span class="rl2-row-main">
+        <span class="rl2-row-name">${escHtml(t.customer_name||'Ohne Kunde')}</span>
+        <span class="rl2-row-sub">${t.license_plate?`<span class="rl2-plate-mini">${escHtml(t.license_plate)}</span>`:''}<span class="rl2-row-size">${escHtml([t.size, t.brand].filter(Boolean).join(' · ') || s.l)}</span></span>
+        ${today ? `<span class="rl2-row-today">${iconClock}${escHtml(today.label)}</span>` : ''}
+      </span>
+      <span class="rl2-row-right">
+        <span class="rl2-row-code">${stored ? escHtml(tsCode(t) || '–') : 'ausgelagert'}</span>
+        <span class="rl2-row-tread ${cls}">${min===null ? '–' : tsFmtMm(min)}</span>
+      </span>
+    </button>`;
   }).join('');
 }
+function tsTabsHtml(){
+  const q = (state.tireSearch||'').trim();
+  const tab = q ? 'alle' : tsTab();
+  const nToday = tsStored().filter(tsTodayInfo).length, nAll = tsStored().length;
+  return [['heute', `Heute zu holen (${nToday})`], ['alle', `Alle Sätze (${nAll})`]].map(([k,l])=>
+    `<button type="button" class="rl2-tab${tab===k?' on':''}" data-tiretab="${k}" aria-pressed="${tab===k?'true':'false'}">${l}</button>`).join('');
+}
+
+function tsRackHtml(t){
+  const p = tsPlaceOf(t);
+  if(!p.hall || !p.rack || !p.levelNo || !p.compNo){
+    return `<div class="rl2-card rl2-plan"><div class="rl2-card-head"><span class="rl2-label">Lagerplan</span></div>
+      <div class="rl2-plan-none">${iconMapPin}<p>Für diesen Satz ist kein Regalplatz mit Ebene und Fach erfasst.${tsIsStored(t)?' Über „Neu messen“ lässt sich der Platz eintragen.':''}</p></div></div>`;
+  }
+  const d = tsRackDims(p.hall, p.rack);
+  // breite Regale: Ausschnitt von 8 Fächern um den Satz
+  const W = 8; let from = 1, to = d.comps;
+  if(d.comps > W){ from = Math.max(1, Math.min(p.compNo - Math.floor(W/2), d.comps - W + 1)); to = from + W - 1; }
+  const occ = new Map();
+  tsStored().forEach(x=>{ const q = tsPlaceOf(x); if(tsRackKey(q.hall, q.rack)===tsRackKey(p.hall, p.rack) && q.levelNo && q.compNo) occ.set(q.levelNo+'-'+q.compNo, x); });
+  const cells = [];
+  for(let lv = d.levels; lv >= 1; lv--) for(let f = from; f <= to; f++){
+    const me = lv===p.levelNo && f===p.compNo; const x = occ.get(lv+'-'+f); const lbl = `E${lv}·${String(f).padStart(2,'0')}`;
+    if(me) cells.push(`<span class="rl2-slot me" aria-label="Ebene ${lv}, Fach ${f}: dieser Satz">${lbl}</span>`);
+    else if(x) cells.push(`<button type="button" class="rl2-slot busy" data-tireset="${escHtml(x.id)}" aria-label="Ebene ${lv}, Fach ${f}: ${escHtml(x.customer_name||'belegt')}">${lbl}</button>`);
+    else cells.push(`<span class="rl2-slot free" aria-label="Ebene ${lv}, Fach ${f}: frei">frei</span>`);
+  }
+  return `<div class="rl2-card rl2-plan">
+    <div class="rl2-card-head"><span class="rl2-label">Lagerplan · Regal ${escHtml(p.rack)}</span><span class="rl2-mini">${p.hall?'Halle '+escHtml(p.hall)+' · ':''}Ebene ${d.levels} oben${to-from+1<d.comps?` · Fach ${from}–${to} von ${d.comps}`:''}</span></div>
+    <div class="rl2-rack" role="group" aria-label="Regal ${escHtml(p.rack)} mit markiertem Fach" style="grid-template-columns:repeat(${to-from+1},minmax(0,1fr))">${cells.join('')}</div>
+    <div class="rl2-legend"><span><i class="me"></i>Dieser Satz</span><span><i class="busy"></i>Belegt</span><span><i class="free"></i>Frei</span></div>
+  </div>`;
+}
+
 function tsDetailHtml(t){
-  if(!t) return `<div class="placeholder" style="padding:40px 10px">${iconTire}<b>Reifensatz auswählen</b><p>Links einen Kunden antippen – hier siehst du Lagerplatz, Profil und kannst Werte aktualisieren.</p></div>`;
-  const s = TS_SEASON[t.season] || {l:t.season||'–', c:'violet'};
-  const warn = tsCheckReason(t);
-  const plateKey = String(t.license_plate||'').replace(/[\s-]/g,'').toUpperCase();
-  const order = plateKey ? orders.find(o=>String(o.plate||'').replace(/[\s-]/g,'').toUpperCase()===plateKey) : null;
-  const month = new Date().getMonth()+1;
-  const seasonHint = (month>=9 || month<=1) && t.season==='winter' ? 'Saison: Winterreifen jetzt montieren – Kunde für den Wechsel anrufen.'
-    : (month>=3 && month<=5 && t.season==='sommer') ? 'Saison: Sommerreifen jetzt montieren – Kunde für den Wechsel anrufen.' : '';
-  const age = t.storage_date ? Math.floor((Date.now()-new Date(t.storage_date))/86400000) : null;
+  if(!t) return `<div class="rl2-card rl2-pick">${iconTire}<b>Reifensatz auswählen</b><p>Einen Satz in der Liste antippen oder das Etikett per QR-Code scannen – hier stehen Lagerplatz, Regal und Profil.</p></div>`;
+  const s = tsSeasonUi(t), stored = tsIsStored(t), p = tsPlaceOf(t);
+  const today = tsTodayInfo(t);
+  const plateKey = tsPlateKey(t.license_plate);
+  const order = plateKey ? orders.find(o=>o.status!=='erledigt' && tsPlateKey(o.plate)===plateKey) || orders.find(o=>tsPlateKey(o.plate)===plateKey) : null;
+  const issues = tsIssueSummary(t);
+  const treads = tsTreadOf(t);
+  const dots = [...new Set(tsTires(t).map(x=>x.dot).filter(Boolean))];
   const ed = state.tireEdit && state.tireEdit.id===t.id ? state.tireEdit : null;
-  const stored = tsIsStored(t);
   const checkin = ed && ed.mode==='checkin';
-  const hist = (Array.isArray(t.history) ? t.history : []).slice(-5).reverse();
-  const histHtml = hist.length ? `<div class="tsd-hist"><div class="tsd-edit-t">Verlauf</div>${hist.map(h=>`<div class="tsd-hist-row"><b>${escHtml(TS_HISTORY[h.type]||h.type||'')}</b><span>${escHtml([h.location, h.note].filter(Boolean).join(' · '))}</span><small>${h.at?escHtml(formatDateTimeDE(h.at)):''}${h.by?' · '+escHtml(h.by):''}</small></div>`).join('')}</div>` : '';
   const co = state.tireCheckoutId===t.id;
+  const hist = (Array.isArray(t.history) ? t.history : []).slice(-6).reverse();
+  const photos = (Array.isArray(t.photos)?t.photos:[]).slice(-8);
+  const age = t.storage_date ? Math.floor((Date.now()-new Date(t.storage_date))/86400000) : null;
   const inp = (k,l,v,type)=>`<label class="ts-in"><span>${l}</span><input data-tsfield="${k}" type="text" ${type==='number'?'inputmode="decimal" placeholder="z. B. 4,5"':''} value="${escHtml(v==null?'':v)}"></label>`;
-  return `<div class="tsd">
-    <div class="tsd-head">
-      <div><h3>${escHtml(t.customer_name||'Ohne Kunde')}</h3><div class="tsd-sub">${escHtml([t.vehicle_brand,t.vehicle_model].filter(Boolean).join(' ')||'Fahrzeug unbekannt')}${t.license_plate?` · <span class="plate-chip">${escHtml(t.license_plate)}</span>`:''}</div></div>
-      <span class="cat-chip ${s.c}">${s.l}</span>
+
+  const head = `<div class="rl2-card rl2-dhead">
+    <div class="rl2-dhead-main">
+      <div class="rl2-dhead-row"><h2>${escHtml(t.customer_name||'Ohne Kunde')}</h2><span class="rl2-pill ${s.k}">${s.ic()}${escHtml(s.l)}</span>${!stored?'<span class="rl2-pill out">ausgelagert</span>':''}</div>
+      <div class="rl2-dhead-car">${dbPlate(t.license_plate)}<span>${escHtml([t.vehicle_brand,t.vehicle_model].filter(Boolean).join(' ') || 'Fahrzeug unbekannt')}</span>${order?`<button type="button" class="rl2-link" data-tsorder="${escHtml(order.id)}">${iconCar}Auftrag #${escHtml(order.orderNumber)}</button>`:''}</div>
     </div>
-    ${stored ? `<div class="tsd-place">${iconRoute}<div><span>Lagerplatz</span><b>${escHtml(tsPlace(t))}</b></div></div>`
-      : `<div class="tsd-hint">${iconCar} Ausgelagert${t.removal_date?' am '+escHtml(formatDateDE(t.removal_date)):''} – die Räder sind am Auto bzw. beim Kunden.${t.storage_location?' Letzter Platz: '+escHtml(t.storage_location)+'.':''}</div>`}
-    ${tsIssues(t).length ? `<div class="tsd-warns">${tsIssues(t).map(i=>`<div class="alex-warn ${i.level==='red'?'':'ts-amber'}">${iconWarn} ${escHtml(i.text)}</div>`).join('')}</div>` : ''}
-    ${seasonHint && stored?`<div class="tsd-hint">${iconCalendar} ${seasonHint}</div>`:''}
-    <div class="tsd-grid">
-      <div><span>Reifen</span><b>${escHtml([t.brand,t.model].filter(Boolean).join(' ')||'–')}</b></div>
-      <div><span>Größe</span><b>${escHtml(t.size||'–')}</b></div>
-      <div><span>Profiltiefe</span><b>${tsMinTread(t)!==null ? (tsTires(t).length>1 ? 'ab ' : '') + tsFmtMm(tsMinTread(t)) : '–'}</b></div>
-      <div><span>Zustand</span><b>${escHtml(TS_CONDITION[t.condition]||t.condition||'–')}</b></div>
-      <div><span>Anzahl</span><b>${t.quantity||4} Stück</b></div>
-      ${stored ? `<div><span>Eingelagert</span><b>${t.storage_date?formatDateDE(t.storage_date):'–'}${age!=null?` <small>(${age} Tage)</small>`:''}</b></div>` : `<div><span>Ausgelagert</span><b>${t.removal_date?formatDateDE(t.removal_date):'–'}</b></div>`}
-    </div>
-    ${tsTires(t).length ? `<div class="tsd-tires">${TS_POS.map(([k,l])=>{ const x = tsTires(t).find(y=>y.pos===k) || {}; const d = tsNum(x.tread_depth), a = tsDotAge(x.dot), rec = t.season==='sommer'?3:4;
-        const cls = d===null ? '' : d<1.6 ? 'red' : d<rec ? 'amber' : 'ok';
-        return `<div class="tsd-tire"><span>${k}</span><b class="${cls}">${d===null?'–':tsFmtMm(d)}</b><small>${x.dot?`DOT ${escHtml(x.dot)}${a!==null?` · ${Math.floor(a)} J.`:''}`:'DOT –'}</small></div>`; }).join('')}</div>` : ''}
-    <div class="tsd-photos">
-      ${(Array.isArray(t.photos)?t.photos:[]).slice(-8).map(ph=>`<a class="tsd-photo${ph.pending?' pending':''}" ${ph.pending?'':`href="${escHtml(ph.url)}" target="_blank" rel="noopener"`}><img src="${escHtml(ph.url)}" alt="${escHtml(ph.caption||'Reifenfoto')}" loading="lazy"></a>`).join('')}
-      <label class="tsd-photo-add">${iconCamera}<span>Foto</span><input type="file" accept="image/*" capture="environment" data-tsphoto="${escHtml(t.id)}" hidden></label>
-    </div>
-    ${order?`<button class="btn" data-tsorder="${escHtml(order.id)}">${iconCar} Auftrag #${escHtml(order.orderNumber)} öffnen</button>`:''}
-    ${ed ? `<div class="tsd-edit">
-      <div class="tsd-edit-t">${checkin ? 'Wieder einlagern – Lagerplatz' : 'Werte aktualisieren'}</div>
+    ${today ? `<div class="rl2-today"><span>${today.kind==='termin'?'Reifenwechsel heute':'Reifenauftrag offen'}</span><b>${escHtml(today.kind==='termin' ? (today.time ? today.time+' Uhr' : 'heute') : today.label.replace(' offen',''))}</b></div>` : ''}
+  </div>`;
+
+  const place = stored ? `<div class="rl2-card rl2-place">
+      <div class="rl2-card-head"><span class="rl2-label accent">${iconMapPin}Lagerplatz</span><span class="rl2-mini">${t.storage_date?'eingelagert am '+escHtml(formatDateDE(t.storage_date))+(age!=null?` · ${age} Tage`:''):''}</span></div>
+      <div class="rl2-code">${escHtml(tsCode(t) || '–')}</div>
+      <div class="rl2-parts">${[['Halle',p.hall],['Regal',p.rack],['Ebene',p.level],['Fach',p.comp]].map(([k,v])=>`<div><span>${k}</span><b>${escHtml(v||'–')}</b></div>`).join('')}</div>
+    </div>`
+    : `<div class="rl2-card rl2-place out">
+      <div class="rl2-card-head"><span class="rl2-label">${iconCar}Ausgelagert</span><span class="rl2-mini">${t.removal_date?'am '+escHtml(formatDateDE(t.removal_date)):''}</span></div>
+      <div class="rl2-code sm">Am Auto</div>
+      <p class="rl2-note">Die Räder sind am Fahrzeug bzw. beim Kunden.${t.storage_location?` Letzter Platz: <b>${escHtml(t.storage_location)}</b>.`:''}</p>
+    </div>`;
+
+  const tread = `<div class="rl2-card rl2-tread">
+    <div class="rl2-card-head"><span class="rl2-label">Profiltiefe${[t.brand,t.model].filter(Boolean).length?' · '+escHtml([t.brand,t.model].filter(Boolean).join(' ')):''}</span>
+      ${issues.length ? `<span class="rl2-warn ${issues[0].level}">${iconWarn}${escHtml(issues[0].text)}</span>` : ''}</div>
+    <div class="rl2-wheels">${TS_POS.map(([k],i)=>{ const v = treads[i], c = tsTreadCls(v, t);
+      return `<div class="rl2-wheel"><div class="rl2-wheel-top"><span>${TS_WHEEL_LABEL[k]}</span><b class="${c}">${v===null?'–':tsFmtMm(v)}</b></div><div class="rl2-bar"><i class="${c}" style="width:${v===null?0:Math.round(Math.min(100, v/8*100))}%"></i></div></div>`; }).join('')}</div>
+    ${issues.length>1 ? `<div class="rl2-issues">${issues.slice(1).map(i=>`<span class="rl2-warn ${i.level}">${iconWarn}${escHtml(i.text)}</span>`).join('')}</div>` : ''}
+    <div class="rl2-facts"><span>DOT <b>${escHtml(dots.join(', ') || '–')}</b></span>${t.size?`<span>Größe <b>${escHtml(t.size)}</b></span>`:''}${t.rim?`<span>Felge <b>${escHtml(t.rim)}</b></span>`:''}<span>Anzahl <b>${t.quantity||4} Stück</b></span><span>Zustand <b>${escHtml(TS_CONDITION[t.condition]||t.condition||'–')}</b></span></div>
+    ${photos.length ? `<div class="rl2-photos">${photos.map(ph=>`<a class="tsd-photo${ph.pending?' pending':''}" ${ph.pending?'':`href="${escHtml(ph.url)}" target="_blank" rel="noopener"`}><img src="${escHtml(ph.url)}" alt="${escHtml(ph.caption||'Reifenfoto')}" loading="lazy"></a>`).join('')}</div>` : ''}
+  </div>`;
+
+  const busy = ed && ed.busy;
+  const actions = `<div class="rl2-actions">
+    ${stored
+      ? `<button type="button" class="rl2-act primary" id="tsCheckoutBtn" ${co?'aria-pressed="true"':''}>${iconPackageOpen}Auslagern &amp; montieren</button>`
+      : `<button type="button" class="rl2-act primary" id="tsCheckinBtn">${iconDrum}Wieder einlagern</button>`}
+    <button type="button" class="rl2-act" id="tsEditBtn" ${ed && !checkin?'aria-pressed="true"':''}>${iconRuler}Neu messen</button>
+    <label class="rl2-act">${iconCamera}Foto<input type="file" accept="image/*" capture="environment" data-tsphoto="${escHtml(t.id)}" hidden></label>
+    <button type="button" class="rl2-act" id="tsLabelBtn">${iconPrinter}Etikett</button>
+  </div>`;
+
+  const panel = ed ? `<div class="rl2-card tsd-edit">
+      <div class="tsd-edit-t">${checkin ? 'Wieder einlagern – Lagerplatz' : 'Neu messen – Profil, DOT und Lagerplatz'}</div>
       <div class="tsd-edit-grid">
         ${checkin ? '' : `<div class="tsd-edit-tires">${TS_POS.map(([k,l])=>`<div class="tsd-et"><b title="${l}">${k}</b>${inp('tt_'+k,'Profil (mm)',ed['tt_'+k],'number')}<label class="ts-in"><span>DOT</span><input data-tsfield="td_${k}" type="text" inputmode="numeric" maxlength="4" placeholder="z. B. 2319" value="${escHtml(ed['td_'+k]||'')}"></label></div>`).join('')}</div>
         <label class="ts-in"><span>Zustand</span><select data-tsfield="condition">${Object.entries(TS_CONDITION).map(([k,l])=>`<option value="${k}" ${ed.condition===k?'selected':''}>${l}</option>`).join('')}</select></label>
@@ -1639,52 +1786,111 @@ function tsDetailHtml(t){
         ${inp('storage_hall','Halle',ed.storage_hall)}${inp('storage_rack','Regal',ed.storage_rack)}${inp('storage_level','Ebene',ed.storage_level)}${inp('storage_compartment','Fach',ed.storage_compartment)}
       </div>
       ${ed.error?`<div class="alex-warn">${iconWarn} ${escHtml(ed.error)}</div>`:''}
-      <div class="alex-draft-actions"><button class="btn primary" id="tsSaveBtn" ${ed.busy?'disabled':''}>${iconCheck} ${ed.busy?'Speichert…':(checkin?'Einlagern':'Speichern')}</button><button class="btn" id="tsCancelBtn">Abbrechen</button></div>
-    </div>` : !stored ? `<button class="btn primary" id="tsCheckinBtn">${iconDrum} Wieder einlagern</button>`
-      : co ? `<div class="tsd-edit"><div class="tsd-edit-t">Reifensatz auslagern?</div><p class="tsd-co-p">Die Räder kommen ans Auto bzw. zum Kunden. Der Platz ${escHtml(t.storage_location||'')} wird frei.</p>
+      <div class="alex-draft-actions"><button class="btn primary" id="tsSaveBtn" ${busy?'disabled':''}>${iconCheck} ${busy?'Speichert…':(checkin?'Einlagern':'Speichern')}</button><button class="btn" id="tsCancelBtn">Abbrechen</button></div>
+    </div>`
+    : co ? `<div class="rl2-card tsd-edit"><div class="tsd-edit-t">Reifensatz auslagern?</div><p class="tsd-co-p">Die Räder kommen ans Auto bzw. zum Kunden. Der Platz ${escHtml(t.storage_location||'')} wird frei.</p>
         ${state.tireCheckoutError?`<div class="alex-warn">${iconWarn} ${escHtml(state.tireCheckoutError)}</div>`:''}
         <div class="alex-draft-actions"><button class="btn primary" id="tsCheckoutConfirm" ${state.tireCheckoutBusy?'disabled':''}>${iconCheck} ${state.tireCheckoutBusy?'Speichert…':'Ja, auslagern'}</button><button class="btn" id="tsCheckoutCancel">Abbrechen</button></div></div>`
-      : `<div class="tsd-btns"><button class="btn primary" id="tsEditBtn">${iconWrench} Profil / Lagerplatz aktualisieren</button><button class="btn" id="tsCheckoutBtn">${iconCar} Auslagern</button></div>`}
-    ${histHtml}
-  </div>`;
+    : '';
+
+  const history = hist.length ? `<div class="rl2-card rl2-hist"><div class="rl2-card-head"><span class="rl2-label">Verlauf</span></div>${hist.map(h=>`<div class="tsd-hist-row"><b>${escHtml(TS_HISTORY[h.type]||h.type||'')}</b><span>${escHtml([h.location, h.note].filter(Boolean).join(' · '))}</span><small>${h.at?escHtml(formatDateTimeDE(h.at)):''}${h.by?' · '+escHtml(h.by):''}</small></div>`).join('')}</div>` : '';
+
+  return `${head}<div class="rl2-pair">${place}${stored ? tsRackHtml(t) : ''}</div>${tread}${actions}${panel}${history}`;
 }
+
 function renderReifenlagerView(ov){
   const everything = tsAll();
   const all = everything.filter(tsIsStored);
   const out = everything.length - all.length;
   const loaded = Array.isArray(state.tireSets);
-  const cnt = s => all.filter(t=>t.season===s).length;
   const check = all.filter(t=>tsCheckReason(t)).length;
   const halls = {};
-  all.forEach(t=>{ const h = t.storage_hall || '–'; halls[h] = (halls[h]||0) + 1; });
+  all.forEach(t=>{ const h = tsPlaceOf(t).hall || '–'; halls[h] = (halls[h]||0) + 1; });
+  const hallNames = Object.keys(halls).filter(h=>h!=='–').sort((a,b)=>a.localeCompare(b,'de',{numeric:true}));
+  if(state.selectedLocation && !halls[state.selectedLocation]) state.selectedLocation = null;
   const list = tsFiltered();
   if(state.selectedTireId && !everything.some(t=>t.id===state.selectedTireId)) state.selectedTireId = null;
+  // Tablet: ersten Satz der Liste gleich zeigen (am Handy erst nach Antippen)
+  if(!state.selectedTireId && list.length && window.innerWidth > 760) state.selectedTireId = list[0].id;
   const sel = everything.find(t=>t.id===state.selectedTireId) || null;
   const f = state.tireFilter || 'alle';
-  ov.innerHTML = `
-    <div class="ov-head"><div><h1>Reifenlager</h1><div class="sub">Eingelagerte Reifensätze deiner Kunden – Lagerplatz finden, Profil prüfen.</div></div></div>
-    ${!loaded ? `<div class="alex-general" style="margin-bottom:14px;">Die Reifendaten kommen mit dem nächsten Server-Update. Bis dahin ist die Liste leer – eingelagerte Sätze siehst du im Base44-Dashboard.</div>` : ''}
-    <div class="rl-stats">
-      <div class="rl-stat"><div class="rl-stat-ic gray">${iconDrum}</div><div><div class="rl-stat-top">Eingelagert</div><div class="rl-stat-val">${all.length}</div><div class="rl-stat-lbl">Reifensätze</div></div></div>
-      <div class="rl-stat"><div class="rl-stat-ic amber">${iconTire}</div><div><div class="rl-stat-top">Sommer</div><div class="rl-stat-val">${cnt('sommer')}</div><div class="rl-stat-lbl">Sätze</div></div></div>
-      <div class="rl-stat"><div class="rl-stat-ic blue">${iconSnowflake}</div><div><div class="rl-stat-top">Winter</div><div class="rl-stat-val">${cnt('winter')}</div><div class="rl-stat-lbl">Sätze</div></div></div>
-      <div class="rl-stat"><div class="rl-stat-ic violet">${iconCloudRain}</div><div><div class="rl-stat-top">Ganzjahr</div><div class="rl-stat-val">${cnt('ganzjahr')}</div><div class="rl-stat-lbl">Sätze</div></div></div>
-      <div class="rl-stat"><div class="rl-stat-ic ${check?'amber':'green'}">${iconWarn}</div><div><div class="rl-stat-top">Profil prüfen</div><div class="rl-stat-val">${check}</div><div class="rl-stat-lbl">Sätze</div></div></div>
+  const eyebrow = ['Reifenlager', hallNames.length ? (hallNames.length <= 3 ? 'Halle ' + hallNames.join(' + ') : hallNames.length + ' Hallen') : '', `${all.length} ${all.length===1?'Satz':'Sätze'}`].filter(Boolean).join(' · ');
+  const chips = [['alle','Alle',iconLayers,all.length],['winter','Winter',iconSnowflake,all.filter(t=>t.season==='winter').length],['sommer','Sommer',iconSun,all.filter(t=>t.season==='sommer').length],
+    ['ganzjahr','Ganzjahr',iconSunSnow,all.filter(t=>t.season==='ganzjahr').length],['pruefen','Profil prüfen',iconWarn,check],['ausgelagert','Ausgelagert',iconCar,out]];
+  ov.innerHTML = `<div class="rl2">
+    <header class="rl2-head">
+      <div class="rl2-titles"><div class="db-eyebrow">${escHtml(eyebrow)}</div><h1 class="rl2-title">Reifen finden</h1></div>
+      <label class="rl2-search">${iconSearch}<span class="rl2-sr">Reifensatz suchen</span><input id="tireSearchInput" type="search" autocomplete="off" placeholder="Kunde, Kennzeichen, Fach …" value="${escHtml(state.tireSearch||'')}"></label>
+      <button type="button" class="rl2-qr" id="tsScanBtn">${iconQr}QR scannen</button>
+    </header>
+    ${!loaded ? `<div class="alex-general">Die Reifendaten werden noch geladen. Kommt nichts, bitte die Verbindung prüfen – eingelagerte Sätze stehen auch im Büro-Dashboard.</div>` : ''}
+    <div class="rl2-filters" role="group" aria-label="Filter">
+      ${chips.filter(([k,,,n])=>k!=='ausgelagert' || n || f==='ausgelagert').map(([k,l,ic,n])=>`<button type="button" class="rl2-chip${f===k?' on':''}${k==='pruefen'&&n?' warn':''}" data-tirefilter="${k}" aria-pressed="${f===k?'true':'false'}">${ic}${l}<span>${n}</span></button>`).join('')}
+      ${hallNames.length>1 || halls['–'] && hallNames.length ? `<span class="rl2-sep" aria-hidden="true"></span>${Object.entries(halls).sort((a,b)=>a[0].localeCompare(b[0],'de',{numeric:true})).map(([h,n])=>`<button type="button" class="rl2-chip sm${state.selectedLocation===h?' on':''}" data-tshall="${escHtml(h)}" aria-pressed="${state.selectedLocation===h?'true':'false'}">${h==='–'?'Ohne Halle':'Halle '+escHtml(h)}<span>${n}</span></button>`).join('')}` : ''}
     </div>
-    ${Object.keys(halls).length>1 ? `<div class="rl-filter-row" style="margin:-8px 0 14px;">${Object.entries(halls).sort().map(([h,n])=>`<div class="rl-filter-chip ${state.selectedLocation===h?'active':''}" data-tshall="${escHtml(h)}">${h==='–'?'Ohne Halle':'Halle '+escHtml(h)} · ${n}</div>`).join('')}</div>` : ''}
-    <div class="rl-body">
-      <div class="rl-left">
-        <div class="rl-search-row"><div class="rl-search-box">${iconSearch}<input id="tireSearchInput" placeholder="Kunde, Kennzeichen, Größe…" value="${escHtml(state.tireSearch||'')}"></div><button class="btn rl-scan-btn" id="tsScanBtn" aria-label="Etikett scannen">${iconQr}<span>Scannen</span></button></div>
-        <div class="rl-filter-row">
-          ${[['alle','Alle'],['sommer','Sommer'],['winter','Winter'],['ganzjahr','Ganzjahr'],['pruefen','Prüfen'],['ausgelagert',`Ausgelagert${out?' · '+out:''}`]].map(([k,l])=>`<div class="rl-filter-chip ${f===k?'active':''}" data-tirefilter="${k}">${l}</div>`).join('')}
-        </div>
-        <div class="rl-list-head">Reifensätze <span>${list.length}</span></div>
-        <div class="rl-list">${tsListHtml(list)}</div>
-      </div>
-      <div class="rl-right">${tsDetailHtml(sel)}</div>
-    </div>`;
+    <div class="rl2-body">
+      <section class="rl2-card rl2-listcard" aria-label="Reifensätze">
+        <div class="rl2-tabs" id="rl2Tabs">${tsTabsHtml()}</div>
+        <div class="rl2-list" id="rl2List">${tsListHtml(list)}</div>
+      </section>
+      <section class="rl2-detail" aria-label="Reifensatz" id="rl2Detail">${tsDetailHtml(sel)}</section>
+    </div>
+  </div>`;
 }
-function rerenderReifenlager(){ const ov = document.getElementById('otherView'); if(ov && state.mainView==='reifenlager') renderReifenlagerView(ov); }
+function rerenderReifenlager(){
+  const ov = document.getElementById('otherView'); if(!ov || state.mainView!=='reifenlager') return;
+  // Scroll-Position von Seite und Liste behalten (sonst springt die Liste nach jedem Antippen nach oben)
+  const list = document.getElementById('rl2List');
+  const keep = { page: ov.scrollTop, list: list ? list.scrollTop : 0 };
+  renderReifenlagerView(ov);
+  ov.scrollTop = keep.page;
+  const nl = document.getElementById('rl2List'); if(nl) nl.scrollTop = keep.list;
+}
+function tsRevealPanel(){
+  const el = document.querySelector('.rl2 .tsd-edit'); if(!el) return;
+  try{ el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block:'nearest' }); }catch(_){}
+}
+function tsShowDetail(){
+  // schmale Ansicht: Detail steht unter der Liste → dorthin scrollen
+  const d = document.getElementById('rl2Detail'); if(!d || window.innerWidth >= 1000) return;
+  try{ d.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block:'start' }); }catch(_){ d.scrollIntoView(); }
+}
+/* Etikett (100 × 62 mm) wie im Büro: QR-Code mit der Reifen-ID (keine Kundendaten im Code), Platz, Kunde, Fahrzeug */
+function loadQrEncoder(){
+  if(window.alQr) return Promise.resolve(window.alQr);
+  if(loadQrEncoder.p) return loadQrEncoder.p;
+  loadQrEncoder.p = new Promise((res, rej)=>{
+    const sc = document.createElement('script'); sc.src = 'assets/vendor/qr.js?v=1';
+    sc.onload = ()=> window.alQr ? res(window.alQr) : rej(new Error('qr'));
+    sc.onerror = ()=>{ loadQrEncoder.p = null; rej(new Error('load')); };
+    document.head.appendChild(sc);
+  });
+  return loadQrEncoder.p;
+}
+const tsQrText = t => t.qr_code || ('WF-TIRE-' + t.id);
+async function tsPrintLabel(t){
+  // Fenster sofort öffnen (sonst blockiert Safari es als Pop-up), Inhalt danach schreiben
+  const w = window.open('', '_blank', 'width=520,height=420');
+  if(!w){ showUpdateToast('Bitte Pop-ups für AutoLeitwerk erlauben, um das Etikett zu drucken.'); return; }
+  let qr = '';
+  try{ qr = (await loadQrEncoder()).svg(tsQrText(t), { margin:1, dark:'#000' }); }
+  catch(_){ w.close(); showUpdateToast('Etikett konnte nicht erstellt werden – bitte Verbindung prüfen.'); return; }
+  const SEASON = { sommer:'Sommer', winter:'Winter', ganzjahr:'Ganzjahr' };
+  const date = t.storage_date ? formatDateDE(t.storage_date) : '';
+  w.document.open();
+  w.document.write(`<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Etikett ${escHtml(t.storage_location||'')}</title>
+<style>@page{size:100mm 62mm;margin:0}*{box-sizing:border-box}body{margin:0;font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;color:#000}
+.l{width:100mm;height:62mm;padding:4mm;display:flex;gap:4mm;align-items:center}.q{width:40mm;height:40mm;flex:none}.q svg{width:100%;height:100%;display:block}
+.i{flex:1;min-width:0;display:flex;flex-direction:column;gap:1.2mm}.loc{font-size:22pt;font-weight:800;letter-spacing:.5px;line-height:1}
+.n{font-size:12pt;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.s{font-size:9.5pt;line-height:1.25}.id{font-size:7.5pt;font-family:Menlo,monospace;margin-top:1mm}
+@media screen{body{background:#eee;padding:16px}.l{background:#fff;box-shadow:0 1px 6px #0003}}</style></head><body><div class="l">
+<div class="q">${qr}</div><div class="i"><div class="loc">${escHtml(t.storage_location||'–')}</div><div class="n">${escHtml(t.customer_name||'')}</div>
+<div class="s">${escHtml([t.license_plate, [t.vehicle_brand, t.vehicle_model].filter(Boolean).join(' ')].filter(Boolean).join(' · '))}</div>
+<div class="s">${escHtml([SEASON[t.season]||t.season, t.size, (t.quantity||4)+' Stk.'].filter(Boolean).join(' · '))}</div>
+<div class="s">${date ? 'Eingelagert '+escHtml(date) : ''}</div><div class="id">${escHtml(tsQrText(t))}</div></div></div>
+<script>setTimeout(function(){window.print()},250)<\/script></body></html>`);
+  w.document.close();
+}
 async function saveTireSetEdit(){
   const ed = state.tireEdit; if(!ed || ed.busy) return;
   const t = tsAll().find(x=>x.id===ed.id); if(!t) return;
@@ -1777,7 +1983,7 @@ function handleQrResult(text){
   closeQrScanner();
   try{ navigator.vibrate && navigator.vibrate(60); }catch(_){}
   state.tireFilter = tsIsStored(t) ? 'alle' : 'ausgelagert';
-  state.tireSearch = ''; state.selectedLocation = null; state.tireEdit = null; state.tireCheckoutId = null;
+  state.tireSearch = ''; state.tireTab = 'alle'; state.selectedLocation = null; state.tireEdit = null; state.tireCheckoutId = null;
   state.selectedTireId = t.id;
   if(state.mainView!=='reifenlager') setMainView('reifenlager'); else rerenderReifenlager();
   showUpdateToast(`Reifensatz gefunden: ${t.customer_name||'Ohne Kunde'} – ${tsIsStored(t) ? (t.storage_location||'') : 'ausgelagert'}`);
@@ -1850,22 +2056,27 @@ function handleReifenlagerClick(e){
   if(state.mainView!=='reifenlager') return false;
   const chip = e.target.closest('[data-tirefilter]');
   if(chip){ state.tireFilter = chip.dataset.tirefilter; rerenderReifenlager(); return true; }
+  const tab = e.target.closest('[data-tiretab]');
+  if(tab){ state.tireTab = tab.dataset.tiretab; state.tireSearch = ''; rerenderReifenlager(); return true; }
+  if(e.target.closest('#tsLabelBtn')){ const t = tsAll().find(x=>x.id===state.selectedTireId); if(t) tsPrintLabel(t); return true; }
   const hall = e.target.closest('[data-tshall]');
   if(hall){ state.selectedLocation = state.selectedLocation===hall.dataset.tshall ? null : hall.dataset.tshall; rerenderReifenlager(); return true; }
   const row = e.target.closest('[data-tireset]');
-  if(row){ state.selectedTireId = row.dataset.tireset; state.tireEdit = null; state.tireCheckoutId = null; state.tireCheckoutError = null; rerenderReifenlager(); return true; }
-  if(e.target.closest('#tsCheckoutBtn')){ state.tireCheckoutId = state.selectedTireId; state.tireCheckoutError = null; rerenderReifenlager(); return true; }
+  if(row){ state.selectedTireId = row.dataset.tireset; state.tireEdit = null; state.tireCheckoutId = null; state.tireCheckoutError = null; rerenderReifenlager(); if(row.classList.contains('rl2-row')) tsShowDetail(); return true; }
+  if(e.target.closest('#tsCheckoutBtn')){ state.tireCheckoutId = state.tireCheckoutId===state.selectedTireId ? null : state.selectedTireId; state.tireEdit = null; state.tireCheckoutError = null; rerenderReifenlager(); tsRevealPanel(); return true; }
   if(e.target.closest('#tsCheckoutCancel')){ state.tireCheckoutId = null; rerenderReifenlager(); return true; }
   if(e.target.closest('#tsCheckoutConfirm')){ checkoutTireSet(); return true; }
   if(e.target.closest('#tsCheckinBtn')){
     const t = tsAll().find(x=>x.id===state.selectedTireId);
     if(t) state.tireEdit = { id:t.id, mode:'checkin', storage_hall:t.storage_hall||'', storage_rack:t.storage_rack||'', storage_level:t.storage_level||'', storage_compartment:t.storage_compartment||'' };
-    rerenderReifenlager(); return true;
+    rerenderReifenlager(); tsRevealPanel(); return true;
   }
   const ord = e.target.closest('[data-tsorder]');
   if(ord){ state.selectedOrderId = ord.dataset.tsorder; state.detailTab = 'aufgaben'; setMainView('auftraege'); return true; }
   if(e.target.closest('#tsEditBtn')){
     const t = tsAll().find(x=>x.id===state.selectedTireId);
+    state.tireCheckoutId = null;
+    if(t && state.tireEdit && state.tireEdit.id===t.id && state.tireEdit.mode!=='checkin'){ state.tireEdit = null; rerenderReifenlager(); tsRevealPanel(); return true; }
     if(t){
       state.tireEdit = { id:t.id, condition:t.condition||'gut', season:t.season||'sommer', storage_hall:t.storage_hall||'', storage_rack:t.storage_rack||'', storage_level:t.storage_level||'', storage_compartment:t.storage_compartment||'' };
       // Altbestand ohne Einzelwerte: Satzwert in alle vier Felder vorschlagen
@@ -3796,11 +4007,9 @@ document.addEventListener('change', (e)=>{
 document.addEventListener('input', (e)=>{
   if(e.target.id==='tireSearchInput'){
     state.tireSearch = e.target.value;
-    const list = tsFiltered();
-    const listEl = document.querySelector('.rl-list');
-    const headEl = document.querySelector('.rl-list-head span');
-    if(listEl) listEl.innerHTML = tsListHtml(list);
-    if(headEl) headEl.textContent = list.length;
+    const listEl = document.getElementById('rl2List'), tabsEl = document.getElementById('rl2Tabs');
+    if(listEl){ listEl.innerHTML = tsListHtml(tsFiltered()); listEl.scrollTop = 0; }
+    if(tabsEl) tabsEl.innerHTML = tsTabsHtml();
   }
   if(e.target.id==='toolSearchInput'){
     const q = e.target.value.toLowerCase();

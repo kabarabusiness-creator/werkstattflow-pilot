@@ -15,7 +15,7 @@ const APP = 'app1';
 let seq = 0;
 const db = {
   Workshop: [{ id: 'w1', code: 'AL-T1', name: 'Testwerkstatt', trial_ends_at: '2026-10-21', subscription_status: 'trial' }],
-  WorkshopProfile: [{ id: 'p1', workshop_code: 'AL-T1', company_name: 'Testwerkstatt GmbH', phone: '0123', email: 'a@b.de', address_street: 'Str. 1', address_zip: '12345', address_city: 'Ort' }],
+  WorkshopProfile: [{ id: 'p1', workshop_code: 'AL-T1', company_name: 'Testwerkstatt GmbH', phone: '0123', email: 'a@b.de', address_street: 'Str. 1', address_zip: '12345', address_city: 'Ort', bank_iban: 'DE00 geheim', tire_racks: [{ hall: 'A', rack: '01', levels: 4, compartments: 16 }, { hall: '', rack: 'x' }, { hall: 'B', rack: '02', levels: 99, compartments: '8' }] }],
   Employee: [
     { id: 'e1', name: 'Erika Muster', role: 'admin', is_active: true, workshop_code: 'AL-T1', pin_salt: 'abc', pin: sha('abc:1234'), failed_attempts: 0 },
     { id: 'e2', name: 'Otto Fremd', role: 'admin', is_active: true, workshop_code: 'AL-T2', pin_salt: 'x', pin: sha('x:1111') },
@@ -146,6 +146,9 @@ await t('Tablet-Daten nur eigene Werkstatt, ohne Token/PIN', async () => {
   assert.equal(r.data.workshop.name, 'Testwerkstatt'); assert.equal(r.data.tire_sets.length, 1);
   // Unterschrift aus dem Übergabeprotokoll geht nicht ans Tablet
   assert.equal(r.data.tire_sets[0].protocols[0].signature, undefined); assert.equal(r.data.tire_sets[0].protocols[0].signed, true);
+  // Lagerplan: nur Halle/Regal/Größe, ungültige Einträge raus, Größe begrenzt, keine anderen Profildaten
+  assert.deepEqual(r.data.tire_racks, [{ hall: 'A', rack: '01', levels: 4, compartments: 16 }, { hall: 'B', rack: '02', levels: 12, compartments: 8 }]);
+  assert.ok(!JSON.stringify(r.data).includes('DE00 geheim'));
   assert.equal(db.TireSet[0].protocols[0].signature.startsWith('data:image/png'), true);
 });
 await t('Rechnungsposition Typ „Reifen“ bleibt erhalten', async () => {
