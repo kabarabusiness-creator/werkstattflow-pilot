@@ -381,6 +381,44 @@ async function getTabletData(db, sess) {
 }
 
 
+/* ---- ALEX im Auftrag: alles, was die Werkstatt zu diesem Fahrzeug schon weiß ---- */
+// Nur eigene Daten: Fahrzeugdaten (von der Werkstatt gepflegt), frühere Aufträge, Notizen (auch Diagnose und
+// Reifenbefund), Zusatzmängel, abgelehnte Arbeiten früherer Besuche, eingelagerte Reifen, Checkliste.
+async function alexOrderContext(db, code, orderId, tablet) {
+  const order = (tablet.orders || []).find(o => o.id === orderId);
+  if (!order) return null;
+  const key = normPlateKey(order.license_plate);
+  const samePlate = x => !!key && normPlateKey(x.license_plate) === key;
+  const [notesAll, approvalsAll, defectsAll, partsAll] = await Promise.all([cachedList(db, 'InternalNote').catch(() => []), cachedList(db, 'ApprovalRequest').catch(() => []),
+    cachedList(db, 'DefectReport').catch(() => []), cachedList(db, 'PartOrder').catch(() => [])]);
+  const byDate = (a, b) => String(b.created_date || '').localeCompare(String(a.created_date || ''));
+  const history = ((tablet.service_history || []).find(h => h.order_id === order.id) || {}).items || [];
+  const pastIds = new Set(history.map(h => h.order_id));
+  const past = x => x.workshop_code === code && x.order_id !== order.id && (pastIds.has(x.order_id) || samePlate(x));
+  const vehicle = (tablet.vehicles || []).find(v => samePlate(v)) || null;
+  const taskTitle = new Map((tablet.tasks || []).filter(t => t.order_id === order.id).map(t => [t.id, t.title]));
+  return {
+    vehicle,
+    history: history.slice(0, 6),
+    notes: notesAll.filter(n => n.workshop_code === code && n.order_id === order.id).sort(byDate).slice(0, 12)
+      .map(n => ({ at: n.created_date || null, by: n.author_name || '', task: n.task_id ? taskTitle.get(n.task_id) || '' : '', text: String(n.content || '').slice(0, 700) })),
+    defects: (tablet.defects || []).filter(d => d.order_id === order.id)
+      .map(d => ({ title: d.title, priority: d.priority, status: d.status, cost: d.estimated_cost, text: String(d.description || d.voice_note || '').slice(0, 200) })),
+    declined: approvalsAll.filter(a => a.status === 'abgelehnt' && past(a)).sort(byDate).slice(0, 6)
+      .map(a => ({ title: String(a.title || a.description || 'Zusatzarbeit').slice(0, 160), at: a.customer_response_date || a.created_date || null })),
+    pastDefects: defectsAll.filter(d => past(d) && ['erfasst', 'abgelehnt'].includes(d.status || 'erfasst')).sort(byDate).slice(0, 6)
+      .map(d => ({ title: String(d.title || '').slice(0, 160), priority: d.priority || '', at: d.created_date || null })),
+    tires: (tablet.tire_sets || []).filter(samePlate).slice(0, 4).map(t => {
+      const depths = (Array.isArray(t.tires) ? t.tires : []).map(x => Number(x.tread_depth)).filter(Number.isFinite);
+      const min = depths.length ? Math.min(...depths) : (Number.isFinite(Number(t.tread_depth)) && t.tread_depth !== '' && t.tread_depth != null ? Number(t.tread_depth) : null);
+      return { season: t.season || '', status: t.status || 'eingelagert', location: t.storage_location || '', size: t.size || '', brand: [t.brand, t.model].filter(Boolean).join(' '), min };
+    }),
+    qc: (Array.isArray(order.qc_checklist) ? order.qc_checklist : []).filter(q => q && q.label).slice(0, 60).map(q => ({ label: q.label, status: q.status || (q.checked ? 'ok' : '') })),
+    parts: partsAll.filter(x => x.workshop_code === code && x.related_order_id === order.id && x.status !== 'storniert').slice(0, 20)
+      .map(x => ({ name: String(x.part_name || '').slice(0, 120), number: x.part_number || '', qty: x.quantity || 1, status: x.status || 'offen', eta: x.expected_delivery || null })),
+  };
+}
+
 /* ---- Fahrzeugdaten, Servicehistorie und Zusatzmängel fürs Tablet ---- */
 const normPlateKey = p => String(p || '').toUpperCase().replace(/[^A-Z0-9ÄÖÜ]/g, '');
 const VEHICLE_SPEC_FIELDS = ['oil_capacity', 'oil_spec', 'tire_pressure_front', 'tire_pressure_rear', 'maintenance_specs', 'torque_specs'];
@@ -719,7 +757,8 @@ async function tabletAction(db, sess, body, env, origin, ctx) {
 
   if (action === 'alex_ask') {
     const [tablet, inventory] = await Promise.all([getTabletData(db, sess), cachedList(db, 'InventoryItem')]);
-    const res = await alexAsk(db, sess, body, env, { ...tablet, inventory: inventory.filter(i => i.workshop_code === code) });
+    const orderCtx = body.order_id ? await alexOrderContext(db, code, body.order_id, tablet).catch(() => null) : null;
+    const res = await alexAsk(db, sess, body, env, { ...tablet, inventory: inventory.filter(i => i.workshop_code === code), orderCtx });
     countUsage('alex', 1, code);
     return res;
   }
@@ -1028,6 +1067,20 @@ async function tabletAction(db, sess, body, env, origin, ctx) {
     await db.update('Order', order.id, { qc_checklist: qc });
     invalidate('Order');
     return { ok: true, qc };
+  }
+  // Teil anfordern (z. B. per ALEX „Teil fehlt: Ölfilter“): erscheint im Büro beim Auftrag unter Teile als „offen“ (noch zu bestellen)
+  if (action === 'part_request') {
+    rateLimit('partreq:' + sess.employee_id, 60, 3600_000);
+    const order = await ownRecord(db, 'Order', body.order_id, code);
+    const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+    const name = clean(body.part_name, 160);
+    if (!name) throw new HttpError(400, 'params', { message: 'Bitte das Teil benennen.' });
+    const qty = Math.min(999, Math.max(1, Math.round(Number(body.quantity) || 1)));
+    const note = clean(body.note, 300);
+    const rec = await db.create('PartOrder', { part_name: name, quantity: qty, related_order_id: order.id, status: 'offen',
+      notes: `Angefordert am Tablet von ${emp.name}${note ? ' – ' + note : ''}`, workshop_code: code });
+    invalidate('PartOrder');
+    return { ok: true, part_order_id: rec.id };
   }
   // Zusatzmangel erfassen/ändern (nur solange noch keine Kundenfreigabe angefragt ist)
   if (action === 'defect_save') {

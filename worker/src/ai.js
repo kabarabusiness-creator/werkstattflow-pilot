@@ -253,6 +253,8 @@ Regeln:
 - Beantworte genau die gestellte Frage (fragt jemand nach der Dauer, nenne die Dauer – keine Arbeitsanleitung).
 - Werte aus Wissenseinträgen nur für genau das Bauteil verwenden, für das sie dort stehen (z. B. Radschrauben-Drehmoment nie für Bremssattelschrauben).
 - Wissenseinträge zu einem bestimmten Modell/Motor (z. B. „BMW E30 – …“) nur verwenden, wenn es um genau dieses Fahrzeug geht.
+- Fragen zum aktuellen Fahrzeug (letzter Besuch, Verlauf, offene Mängel, Notizen, Diagnose, Reifen, Checkliste) beantwortest du aus den Abschnitten zum AKTUELLEN FAHRZEUG. Steht dort nichts, sage das.
+- FAHRZEUGDATEN DER WERKSTATT hat die Werkstatt selbst eingetragen: Diese Werte darfst du nennen, mit dem Zusatz „laut Fahrzeugdaten der Werkstatt“. Andere Werte erfindest du weiterhin nicht.
 - Wenn die Frage unklar ist (z. B. welches Fahrzeug), stelle genau eine kurze Rückfrage.
 
 NAVIGATION: ${NAVIGATION}`;
@@ -264,6 +266,42 @@ const SYSTEM_DASHBOARD = SYSTEM
   .replace('- Du kannst selbst nichts anlegen oder ändern. Nur wenn ausdrücklich etwas angelegt werden soll: sagen, dass das im Dashboard über ALEX oder „Neuer Auftrag“ geht.',
     '- Aufträge, Termine und Teilebestellungen legst du nur als Entwurf an, wenn der Nutzer es ausdrücklich verlangt (z. B. „Neuer Auftrag für AB-CD 123, Ölwechsel“). Sonst nur antworten.')
   .replace('die Details zeigt das Tablet als Karten', 'die Details zeigt das Dashboard als Karten');
+
+// Alles, was die Werkstatt zum Fahrzeug im Auftrag schon weiß (siehe alexOrderContext im Server)
+const DEFECT_STATUS_DE = { erfasst: 'erfasst', freigabe_angefragt: 'Freigabe angefragt', rueckruf: 'Rückruf gewünscht', freigegeben: 'freigegeben', abgelehnt: 'abgelehnt', erledigt: 'erledigt' };
+const QC_STATUS_DE = { ok: 'erledigt', na: 'nicht erforderlich', nm: 'nicht möglich', '': 'offen' };
+const SEASON_DE = { sommer: 'Sommer', winter: 'Winter', ganzjahr: 'Ganzjahr' };
+const mmDe = v => String(Math.round(Number(v) * 10) / 10).replace('.', ',') + ' mm';
+export function orderContextFacts(ctx) {
+  if (!ctx) return '';
+  const out = [];
+  const v = ctx.vehicle;
+  if (v) {
+    const spec = [v.engine_code && 'Motorkennbuchstabe ' + v.engine_code, v.oil_capacity && 'Ölmenge ' + v.oil_capacity, v.oil_spec && 'Ölspezifikation ' + v.oil_spec,
+      v.tire_pressure_front && 'Reifendruck VA ' + v.tire_pressure_front, v.tire_pressure_rear && 'Reifendruck HA ' + v.tire_pressure_rear, v.tire_size && 'Reifengröße ' + v.tire_size,
+      v.next_service_date && 'nächster Service ' + deDate(v.next_service_date), v.next_service_km && 'nächster Service bei ' + v.next_service_km + ' km'].filter(Boolean);
+    const torque = (Array.isArray(v.torque_specs) ? v.torque_specs : []).filter(t => t && (t.part || t.label) && (t.value || t.nm)).slice(0, 12)
+      .map(t => `${t.part || t.label}: ${t.value || t.nm}${t.nm && !String(t.nm).includes('Nm') ? ' Nm' : ''}`);
+    if (spec.length || torque.length || v.maintenance_specs) out.push('FAHRZEUGDATEN DER WERKSTATT (von der Werkstatt selbst eingetragen' + (v.specs_updated_by ? `, zuletzt von ${v.specs_updated_by}` : '') + (v.specs_updated_at ? ` am ${deDate(v.specs_updated_at)}` : '') + '):\n'
+      + [spec.join('; '), torque.length ? 'Anzugsmomente: ' + torque.join('; ') : '', v.maintenance_specs ? 'Wartungsvorgaben: ' + String(v.maintenance_specs).slice(0, 400) : ''].filter(Boolean).join('\n'));
+  }
+  if (ctx.history && ctx.history.length) out.push('FRÜHERE AUFTRÄGE DIESES FAHRZEUGS (neueste zuerst):\n' + ctx.history.map(h => `- ${h.date ? deDate(h.date) : 'ohne Datum'}${h.order_number ? ' #' + h.order_number : ''}${h.mileage ? `, ${h.mileage} km` : ''}: ${[h.description, (h.tasks || []).join(', ')].filter(Boolean).join(' – ').slice(0, 260) || 'keine Beschreibung'}`).join('\n'));
+  else out.push('FRÜHERE AUFTRÄGE DIESES FAHRZEUGS: keine im System.');
+  if (ctx.declined && ctx.declined.length) out.push('VOM KUNDEN FRÜHER ABGELEHNT (erneut anbieten?):\n' + ctx.declined.map(a => `- ${a.title}${a.at ? ' (' + deDate(a.at) + ')' : ''}`).join('\n'));
+  if (ctx.pastDefects && ctx.pastDefects.length) out.push('MÄNGEL VON FRÜHEREN BESUCHEN, NICHT BEHOBEN:\n' + ctx.pastDefects.map(d => `- ${d.title}${d.priority === 'rot' ? ' (rot)' : d.priority === 'gelb' ? ' (gelb)' : ''}${d.at ? ', ' + deDate(d.at) : ''}`).join('\n'));
+  if (ctx.defects && ctx.defects.length) out.push('ZUSATZMÄNGEL IN DIESEM AUFTRAG:\n' + ctx.defects.map(d => `- ${d.title} (${d.priority || 'gelb'}, ${DEFECT_STATUS_DE[d.status] || d.status || 'erfasst'}${d.cost != null && d.cost !== '' ? ', ca. ' + d.cost + ' €' : ''})${d.text ? ': ' + d.text : ''}`).join('\n'));
+  else out.push('ZUSATZMÄNGEL IN DIESEM AUFTRAG: keine erfasst.');
+  if (ctx.notes && ctx.notes.length) out.push('NOTIZEN, DIAGNOSE UND BEFUNDE IN DIESEM AUFTRAG (neueste zuerst):\n' + ctx.notes.map(n => `- ${n.at ? deDate(n.at) : ''}${n.by ? ' ' + n.by : ''}${n.task ? ' [' + n.task + ']' : ''}: ${n.text.replace(/\s+/g, ' ')}`).join('\n'));
+  if (ctx.tires && ctx.tires.length) out.push('REIFEN DES KUNDEN IM LAGER:\n' + ctx.tires.map(t => `- ${SEASON_DE[t.season] || t.season || 'Reifen'} ${[t.brand, t.size].filter(Boolean).join(' ')}: ${t.status === 'ausgelagert' ? 'ausgelagert' : 'Lagerplatz ' + (t.location || '–')}${t.min != null ? ', kleinstes Profil ' + mmDe(t.min) : ''}`).join('\n'));
+  const PART_STATUS_DE = { offen: 'noch zu bestellen', freigegeben: 'freigegeben', bestellt: 'bestellt', geliefert: 'geliefert' };
+  if (ctx.parts && ctx.parts.length) out.push('TEILE ZU DIESEM AUFTRAG:\n' + ctx.parts.map(x => `- ${x.qty} × ${x.name}${x.number ? ' (' + x.number + ')' : ''}: ${PART_STATUS_DE[x.status] || x.status}${x.eta && x.status === 'bestellt' ? ', Lieferung ' + deDate(x.eta) : ''}`).join('\n'));
+  else if (ctx.parts) out.push('TEILE ZU DIESEM AUFTRAG: keine im System erfasst.');
+  if (ctx.qc && ctx.qc.length) {
+    const open = ctx.qc.filter(q => !q.status), nm = ctx.qc.filter(q => q.status === 'nm');
+    out.push(`CHECKLISTE: ${ctx.qc.length - open.length} von ${ctx.qc.length} Punkten beantwortet.` + (open.length ? ' Offen: ' + open.slice(0, 12).map(q => q.label).join('; ') + '.' : '') + (nm.length ? ' Nicht möglich: ' + nm.map(q => q.label).join('; ') + '.' : ''));
+  }
+  return out.join('\n\n');
+}
 
 // Hinweise, die unabhängig von der KI immer stimmen müssen
 function safetyFacts(qn) {
@@ -355,6 +393,7 @@ export async function alexAsk(db, sess, body, env, data) {
       + `\nFahrzeugdaten: ${[order.vin && 'FIN ' + order.vin, order.hsn && 'HSN ' + order.hsn, order.tsn && 'TSN ' + order.tsn, order.first_registration && 'EZ ' + deDate(order.first_registration), order.fuel_type, order.power_kw && order.power_kw + ' kW', order.displacement_ccm && order.displacement_ccm + ' ccm', order.mileage && order.mileage + ' km'].filter(Boolean).join(', ') || 'keine'}`
       + (tasks.length ? `\nAufgaben: ${tasks.map(t => `${t.title} (${t.status})`).join('; ')}` : ''));
   }
+  if (order && data.orderCtx) { const extra = orderContextFacts(data.orderCtx); if (extra) facts.push(extra); }
   const codes = findCodes(searchText + ' ' + (order ? order.description || '' : ''));
   const codeFacts = codes.map(describeCode);
   const safety = safetyFacts(norm(searchText));

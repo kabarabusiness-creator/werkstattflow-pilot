@@ -2135,5 +2135,50 @@ await t('Belege per WhatsApp: nur verbundene Nummern, Tarif, Foto/PDF, Doppelung
   } finally { globalThis.fetch = realFetch; env.AI = oldAI; for (const k of Object.keys(ws)) if (!(k in before)) delete ws[k]; Object.assign(ws, before); }
 });
 
+await t('Teil anfordern (ALEX): PartOrder „offen“ am Auftrag, nur eigene Aufträge, Eingaben bereinigt', async () => {
+  const before = (db.PartOrder || []).length;
+  let r = await call('/tabletAction', { action: 'part_request', order_id: 'o1', part_name: '  Zündkerzen\n NGK ', quantity: '2' }, token);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const p = db.PartOrder.find(x => x.id === r.data.part_order_id);
+  assert.equal(p.part_name, 'Zündkerzen NGK'); assert.equal(p.quantity, 2); assert.equal(p.status, 'offen'); assert.equal(p.related_order_id, 'o1'); assert.equal(p.workshop_code, 'AL-T1');
+  assert.match(p.notes, /Angefordert am Tablet von Erika Muster/);
+  r = await call('/tabletAction', { action: 'part_request', order_id: 'o2', part_name: 'X' }, token);
+  assert.equal(r.status, 404, 'fremder Auftrag');
+  r = await call('/tabletAction', { action: 'part_request', order_id: 'o1', part_name: '   ' }, token);
+  assert.equal(r.status, 400);
+  r = await call('/tabletAction', { action: 'part_request', order_id: 'o1', part_name: 'Öl', quantity: 99999 }, token);
+  assert.equal(db.PartOrder.find(x => x.id === r.data.part_order_id).quantity, 999);
+  assert.equal(db.PartOrder.length, before + 2);
+});
+// Letzter Test: verschiebt die Uhr, um den Server-Cache zu umgehen
+await t('ALEX im Auftrag: Verlauf, Notizen, Mängel, abgelehnte Arbeiten, Reifen, Checkliste, Fahrzeugdaten der Werkstatt', async () => {
+  const saved = { Order: db.Order, InternalNote: db.InternalNote, ApprovalRequest: db.ApprovalRequest, DefectReport: db.DefectReport, Vehicle: db.Vehicle, TireSet: db.TireSet };
+  db.Order = [...db.Order.map(o => o.id === 'o1' ? { ...o, qc_checklist: [{ label: 'Ölstand', status: 'ok' }, { label: 'Bremsflüssigkeit', status: '' }, { label: 'AU', status: 'nm' }] } : o),
+    { id: 'o0', order_number: '1800', workshop_code: 'AL-T1', customer_name: 'Kunde A', license_plate: 'AB C 1', status: 'abgeschlossen', completed_date: '2026-06-02', mileage: 81000, description: 'Inspektion, Bremsbeläge HA 3 mm notiert' },
+    { id: 'ox', order_number: '9', workshop_code: 'AL-T2', customer_name: 'Fremd', license_plate: 'AB-C-1', status: 'abgeschlossen', description: 'FREMDER AUFTRAG' }];
+  db.InternalNote = [{ id: 'n1', order_id: 'o1', workshop_code: 'AL-T1', author_name: 'Erika Muster', content: 'Diagnose: P0401 gespeichert, AGR verkokt', created_date: '2026-12-30T08:00:00Z' },
+    { id: 'n2', order_id: 'ox', workshop_code: 'AL-T2', content: 'FREMDE NOTIZ' }];
+  db.ApprovalRequest = [...saved.ApprovalRequest, { id: 'a0', order_id: 'o0', workshop_code: 'AL-T1', status: 'abgelehnt', title: 'Stoßdämpfer HA', license_plate: 'AB-C-1', customer_response_date: '2026-06-03' },
+    { id: 'a9', order_id: 'ox', workshop_code: 'AL-T2', status: 'abgelehnt', title: 'FREMD ABGELEHNT', license_plate: 'AB-C-1' }];
+  db.DefectReport = [{ id: 'd1', order_id: 'o1', workshop_code: 'AL-T1', title: 'Querlenker links', priority: 'rot', status: 'erfasst', estimated_cost: 280 },
+    { id: 'd0', order_id: 'o0', workshop_code: 'AL-T1', title: 'Auspuff undicht', priority: 'gelb', status: 'abgelehnt', license_plate: 'AB-C-1' }];
+  db.Vehicle = [{ id: 'v1', workshop_code: 'AL-T1', license_plate: 'AB-C-1', oil_capacity: '4,3 l', oil_spec: 'VW 504 00', torque_specs: [{ part: 'Radschrauben', value: '120 Nm' }], specs_updated_by: 'Erika Muster' }];
+  db.TireSet = [...saved.TireSet, { id: 'r2', workshop_code: 'AL-T1', customer_name: 'Kunde A', license_plate: 'AB-C-1', season: 'sommer', storage_location: 'A-01-02-03', tires: [{ pos: 'VL', tread_depth: 4.2 }, { pos: 'VR', tread_depth: 3.9 }] }];
+  const realNow = Date.now; let shift = 120_000; Date.now = () => realNow() + shift; // Server-Cache überspringen
+  let seen;
+  env.AI = { async run(model, input) { seen = input; return { response: 'Letzter Besuch Juni.' }; } };
+  const r = await call('/tabletAction', { action: 'alex_ask', order_id: 'o1', messages: [{ role: 'user', content: 'Was wurde beim letzten Mal gemacht?' }] }, token);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const sys = seen.messages[0].content;
+  for (const x of [/FRÜHERE AUFTRÄGE[\s\S]*02\.06\.2026 #1800, 81000 km: Inspektion, Bremsbeläge HA 3 mm/, /VOM KUNDEN FRÜHER ABGELEHNT[\s\S]*Stoßdämpfer HA/, /MÄNGEL VON FRÜHEREN BESUCHEN[\s\S]*Auspuff undicht/,
+    /ZUSATZMÄNGEL IN DIESEM AUFTRAG[\s\S]*Querlenker links \(rot, erfasst, ca\. 280 €\)/, /Diagnose: P0401 gespeichert, AGR verkokt/, /Sommer .*Lagerplatz A-01-02-03, kleinstes Profil 3,9 mm/,
+    /CHECKLISTE: 2 von 3 .*Offen: Bremsflüssigkeit.*Nicht möglich: AU/, /FAHRZEUGDATEN DER WERKSTATT[\s\S]*Ölmenge 4,3 l; Ölspezifikation VW 504 00[\s\S]*Radschrauben: 120 Nm/, /laut Fahrzeugdaten der Werkstatt/])
+    assert.match(sys, x);
+  assert.ok(!/FREMD/.test(sys), 'Daten anderer Werkstätten im Prompt');
+  // ohne Auftrag kein Fahrzeugkontext
+  await call('/tabletAction', { action: 'alex_ask', messages: [{ role: 'user', content: 'Hallo' }] }, token);
+  assert.ok(!/FRÜHERE AUFTRÄGE/.test(seen.messages[0].content));
+  Object.assign(db, saved); Date.now = realNow; // läuft als letzter Test: Cache-Stand danach egal
+});
 console.log(results.join('\n'));
 if (results.some(r => r.startsWith('✗'))) process.exit(1);

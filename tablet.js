@@ -281,7 +281,7 @@ async function resumeSession(){
   outboxSessionChanged();
   return true;
 }
-const ACTION_LABELS = { defect_save:'Zusatzmangel', defect_delete:'Zusatzmangel', defect_request_approval:'Kundenfreigabe', vehicle_specs_save:'Fahrzeugdaten', tire_photo:'Reifenfoto', tire_scan:'Reifenscan', task_update:'Aufgabe', worktime_start:'Zeiterfassung', worktime_stop:'Zeiterfassung', media_upload:'Foto', note_add:'Notiz', order_complete:'Auftragsabschluss' };
+const ACTION_LABELS = { part_request:'Teil anfordern', defect_save:'Zusatzmangel', defect_delete:'Zusatzmangel', defect_request_approval:'Kundenfreigabe', vehicle_specs_save:'Fahrzeugdaten', tire_photo:'Reifenfoto', tire_scan:'Reifenscan', task_update:'Aufgabe', worktime_start:'Zeiterfassung', worktime_stop:'Zeiterfassung', media_upload:'Foto', note_add:'Notiz', order_complete:'Auftragsabschluss' };
 async function tabletAction(action, payload){
   if(state.writeSupported === false) return null;
   if(!state.sessionToken) return null;
@@ -2377,6 +2377,8 @@ document.addEventListener('click', e=>{
   if(a==='photo'){ dbOpenOrder(cur.o, cur.t); document.getElementById('cameraFileInput').click(); return; }
 });
 document.addEventListener('input', e=>{ if(e.target && e.target.id==='dbSearch') dbSearchRender(e.target.value); });
+// ALEX-Aktionskarte: Eingaben sofort merken (falls das Fenster neu gezeichnet wird)
+document.addEventListener('input', e=>{ const el = e.target && e.target.closest && e.target.closest('[data-alexact-field]'); if(!el) return; const [i, k] = el.dataset.alexactField.split(':'); const m = aiChat[+i]; if(m && m.action) m.action[k] = el.value; });
 document.addEventListener('keydown', e=>{
   if(e.key==='Escape'){ const f = document.getElementById('sidebarFoot'); if(f) f.classList.remove('open'); const r = document.getElementById('dbSearchRes'); if(r) r.style.display='none'; }
   if(e.key==='Enter' && e.target && e.target.id==='dbSearch'){ const first = document.querySelector('#dbSearchRes [data-dbjump]'); if(first) first.click(); }
@@ -4731,9 +4733,222 @@ function alexCurrentOrder(){
   return id ? orders.find(o=>o.id===id) || null : null;
 }
 const ALEX_CHIPS = ['Was steht heute an?','Fehlercode P0401','Bremsbeläge auf Lager?','Wie voll sind wir Freitag?'];
+// Vorschläge im Auftrag: Fragen, die ALEX aus den Daten der Werkstatt zu genau diesem Fahrzeug beantworten kann
+function alexChips(ctx){
+  if(!ctx) return ALEX_CHIPS;
+  const hist = aiHistory(ctx).length > 0;
+  const out = [hist ? 'Was wurde beim letzten Mal gemacht?' : 'War das Auto schon mal bei uns?', 'Welche Mängel sind offen?'];
+  if(hist) out.push('Was hat der Kunde früher abgelehnt?');
+  try{ const r = diag.results[ctx.id]; if(r && r.codes && r.codes.length) out.push('Gespeicherte Fehlercodes erklären'); }catch(_){}
+  const v = aiVehicle(ctx);
+  if(v && (v.oil_capacity || v.oil_spec)) out.push('Ölmenge und Ölsorte?');
+  if((state.tireSets||[]).some(t=>aiKey(t.license_plate) && aiKey(t.license_plate)===aiKey(ctx.plate))) out.push('Wo liegen die Reifen?');
+  out.push('Was ist auf der Checkliste noch offen?');
+  return out.slice(0, 6);
+}
+// Ein Chat je Auftrag (und einer ohne Fahrzeug) – beim Wechsel des Autos läuft das Gespräch nicht mit falschem Kontext weiter
+const alexChats = new Map();
+let alexChatKey = '';
+function alexGreeting(ctx){
+  return ctx
+    ? { from:'bot', text:`Ich kenne Auftrag #${escHtml(ctx.orderNumber)} (${escHtml(ctx.vehicle)} · ${escHtml(ctx.plate)}): frühere Besuche, Notizen und Diagnose, Mängel, Reifen und Checkliste. Frag einfach – oder tipp auf das Mikrofon.` }
+    : { from:'bot', text:'Hallo, ich bin ALEX! Frag mich nach Fehlercodes, Geräuschen oder Reparaturschritten – oder öffne einen Auftrag und tippe „ALEX fragen“, dann kenne ich das Fahrzeug schon.' };
+}
+function alexSyncChat(ctx){
+  const key = ctx ? ctx.id : '';
+  if(key===alexChatKey && aiChat.length) return;
+  alexChats.set(alexChatKey, aiChat.slice());
+  const next = alexChats.get(key);
+  aiChat.splice(0, aiChat.length, ...(next && next.length ? next : [alexGreeting(ctx)]));
+  alexChatKey = key;
+}
+/* Mikrofon direkt im ALEX-Fenster: Frage sprechen, wird nach dem Sprechen gesendet; Antwort wird vorgelesen (wenn Vorlesen an) */
+let alexRec = null, alexRecVoice = false;
+function alexMicRender(){ const b = document.getElementById('aiMicBtn'); if(b){ b.classList.toggle('rec', !!alexRec); b.setAttribute('aria-pressed', alexRec ? 'true' : 'false'); b.setAttribute('aria-label', alexRec ? 'Zuhören beenden' : 'Frage sprechen'); } const i = document.getElementById('aiInput'); if(i && alexRec) i.placeholder = 'Ich höre zu …'; }
+function alexMicToggle(){
+  if(alexRec){ try{ alexRec.stop(); }catch(_){} return; }
+  if(alexBusy) return;
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!Rec){ showUpdateToast('Spracheingabe geht hier nicht – auf dem iPad Safari mit eingeschalteter Diktierfunktion nutzen.'); return; }
+  if(state.recognition){ showUpdateToast('Gerade läuft eine Sprachnotiz – bitte erst beenden.'); return; }
+  try{ vcSuspend(); }catch(_){}
+  try{ if(window.speechSynthesis) window.speechSynthesis.cancel(); }catch(_){}
+  const r = new Rec(); r.lang = 'de-DE'; r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
+  let heard = '';
+  r.onresult = e => { let txt = ''; for(let i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript; heard = txt.trim(); const inp = document.getElementById('aiInput'); if(inp) inp.value = heard; };
+  r.onerror = e => { if(e && (e.error==='not-allowed' || e.error==='service-not-allowed')) showUpdateToast('Mikrofon ist nicht freigegeben – bitte in den Einstellungen des iPads erlauben.'); };
+  r.onend = () => {
+    alexRec = null; alexMicRender();
+    try{ vcResume(); }catch(_){}
+    if(heard){ alexRecVoice = true; aiAsk(heard).finally(()=>{ alexRecVoice = false; }); }
+    else { const i = document.getElementById('aiInput'); if(i) i.placeholder = alexCurrentOrder() ? 'Frag ALEX zu diesem Fahrzeug…' : 'Frag ALEX…'; }
+  };
+  alexRec = r;
+  try{ r.start(); }catch(_){ alexRec = null; showUpdateToast('Mikrofon konnte nicht gestartet werden.'); }
+  alexMicRender();
+}
+/* ---------- ALEX erledigt Dinge – immer erst nach Bestätigung ----------
+   „Notiz: …“, „Mangel: … rot, ca. 280 €, Freigabe“, „Teil fehlt: 2 Zündkerzen“, „Ölwechsel erledigt“, „starte Bremse vorne“.
+   ALEX zeigt eine Karte zum Prüfen/Ändern; ausgeführt wird über die gleichen Wege wie im Auftrag (inkl. Offline-Warteschlange). */
+const ALEX_PRIO_WORDS = { rot:/\b(rot|dringend|sofort|gefährlich|gefaehrlich|verkehrsunsicher|sicherheitsrelevant)\b/i, gruen:/\b(grün|gruen|beobachten|später|spaeter|irgendwann)\b/i, gelb:/\b(gelb|bald)\b/i };
+function alexParseCost(text){
+  const m = String(text||'').match(/(?:ca\.?|circa|etwa|ungefähr|ungefaehr|kosten(?:schätzung|schaetzung)?|für|fuer)?\s*(\d{1,5}(?:[.,]\d{1,2})?)\s*(?:€|euro|eur)(?![a-zäöü])/i);
+  return m ? { value: Number(m[1].replace(',', '.')), match: m[0] } : null;
+}
+function alexDefectAction(rest, order){
+  let title = String(rest||'');
+  let priority = 'gelb';
+  for(const k of ['rot','gruen','gelb']) if(ALEX_PRIO_WORDS[k].test(title)){ priority = k; break; }
+  const cost = alexParseCost(title);
+  const approval = /\bfreigabe\b/i.test(title);
+  if(cost) title = title.replace(cost.match, ' ');
+  title = title.replace(/\b(?:priorität|prioritaet)\b/ig,' ').replace(ALEX_PRIO_WORDS.rot,' ').replace(ALEX_PRIO_WORDS.gruen,' ').replace(ALEX_PRIO_WORDS.gelb,' ')
+    .replace(/\b(?:und\s+)?(?:kunden)?freigabe(?:\s+(?:anfordern|anfragen|holen))?\b/ig,' ').replace(/\s*[,;]\s*(?=[,;]|$)/g,'').replace(/\s{2,}/g,' ').replace(/^[\s,;:.–-]+|[\s,;:.–-]+$/g,'').trim();
+  return { kind:'defect', orderId: order.id, title: title.charAt(0).toUpperCase() + title.slice(1), priority, cost: cost ? String(cost.value).replace('.', ',') : '', approval };
+}
+const ALEX_NUM_WORDS = { ein:1, eine:1, einen:1, zwei:2, drei:3, vier:4, fünf:5, fuenf:5, sechs:6, acht:8, zehn:10 };
+function alexPartAction(rest, order){
+  let name = String(rest||'').trim().replace(/[.!]+$/,'');
+  let qty = 1, m;
+  if((m = name.match(/^(\d{1,3})\s*(?:x|×|stück|stueck|stk\.?|mal)?\s+(.+)$/i))){ qty = Number(m[1]); name = m[2]; }
+  else if((m = name.match(/^(ein|eine|einen|zwei|drei|vier|fünf|fuenf|sechs|acht|zehn)\s+(.+)$/i))){ qty = ALEX_NUM_WORDS[m[1].toLowerCase()] || 1; name = m[2]; }
+  name = name.replace(/\s+(?:bitte|noch|für|fuer)\s*$/i,'').replace(/\s+bestellen$/i,'').trim();
+  return { kind:'part', orderId: order.id, name: name.charAt(0).toUpperCase() + name.slice(1), qty };
+}
+function alexParseAction(q, ctx){
+  const raw = String(q||'').trim().replace(/^(?:hey\s+)?alex[,:!\s]+/i,'').trim();
+  if(!raw || /\?\s*$/.test(raw)) return null;
+  const need = what => ({ kind:'needs_order', what });
+  let m;
+  if((m = raw.match(/^(?:neuer\s+|neuen\s+)?(?:zusatz)?mangel(?:\s+(?:erfassen|anlegen|aufnehmen|notieren))?\s*[:,.–-]?\s+(.{3,})$/i)))
+    return ctx ? alexDefectAction(m[1], ctx) : need('einen Zusatzmangel');
+  if((m = raw.match(/^(?:teil\s+fehlt|es\s+fehlt|uns\s+fehlt|fehlt|teil\s+anfordern|teil\s+bestellen|bitte\s+bestellen|nachbestellen|bestelle|bestell)\s*[:,.–-]?\s+(.{2,})$/i))
+     || (m = raw.match(/^(?:wir\s+brauchen|ich\s+brauche)\s+(?:noch\s+)?(.{2,})$/i))
+     || (m = raw.match(/^(.{2,}?)\s+fehl(?:t|en)(?:\s+noch)?$/i)))
+    return ctx ? alexPartAction(m[1], ctx) : need('ein Teil');
+  if((m = raw.match(/^(?:notiz|notiere|notier|vermerk(?:e)?|schreib(?:e)?\s+auf|befund|bericht)\s*[:,.–-]?\s+(.{2,})$/i)))
+    return ctx ? { kind:'note', orderId: ctx.id, text: m[1].trim() } : need('eine Notiz');
+  // Aufgaben und Checkliste: gleiche Sprache wie die Sprachsteuerung („Ölwechsel erledigt“, „starte Bremse vorne“)
+  let cmd = null; try{ cmd = vcParse(raw); }catch(_){ return null; }
+  if(!cmd || !['done','reopen','start'].includes(cmd.intent)) return null;
+  const run = vcRunning();
+  const order = ctx || (run && run.o) || null;
+  if(cmd.intent==='done' && cmd.all){ return order ? { kind:'bulk', orderId: order.id } : need('den Auftrag'); }
+  const hit = vcFindTarget(cmd.target || '', { orders, order, task: run && (!order || run.o.id===order.id) ? run.t : null, qc:true, intent: cmd.intent });
+  if(!hit) return { kind:'notfound', intent: cmd.intent, target: cmd.target || '' };
+  if(hit.ambiguous) return { kind:'pick', intent: cmd.intent, options: hit.ambiguous };
+  return { kind:'task', intent: cmd.intent, hit };
+}
+function alexHitLabel(h){ return h.kind==='qc' ? `Checkliste: ${h.label}` : (h.task ? h.task.title : ''); }
+const ALEX_INTENT_Q = { done:'als erledigt abhaken', reopen:'wieder öffnen', start:'Zeit starten' };
+function renderAlexAction(a, idx, m){
+  const o = a.orderId ? orders.find(x=>x.id===a.orderId) : null;
+  const head = (t, sub) => `<div class="alex-draft-t">${iconSparkle} ${t}</div>${sub?`<div class="alex-act-sub">${sub}</div>`:''}`;
+  if(m.actState==='done') return `<div class="alex-draft alex-act">${head(escHtml(m.actTitle || 'Erledigt'))}<div class="alex-done">${iconCheck} ${escHtml(m.actDone || 'Gespeichert')}</div></div>`;
+  if(m.actState==='discarded') return `<div class="alex-draft alex-act">${head(escHtml(m.actTitle || 'Abgebrochen'))}<div class="alex-muted">Abgebrochen – nichts gespeichert.</div></div>`;
+  const busy = m.actState==='busy';
+  const err = m.actError ? `<div class="alex-warn">${iconWarn} ${escHtml(m.actError)}</div>` : '';
+  const ord = o ? `Auftrag #${escHtml(o.orderNumber)} · ${escHtml(o.vehicle)} · ${escHtml(o.plate)}` : '';
+  const btns = (okLabel, extra) => `<div class="alex-draft-actions">${extra||''}<button type="button" class="btn primary" data-alexact-ok="${idx}" ${busy?'disabled':''}>${iconCheck} ${busy?'Speichert…':okLabel}</button><button type="button" class="btn" data-alexact-no="${idx}" ${busy?'disabled':''}>Abbrechen</button></div>`;
+  if(a.kind==='needs_order') return `<div class="alex-draft alex-act">${head(`Dafür brauche ich ein Fahrzeug`)}<div class="alex-act-sub">Um ${escHtml(a.what)} zu speichern, den Auftrag öffnen und dort „ALEX fragen“ tippen – dann weiß ich, zu welchem Auto es gehört.</div></div>`;
+  if(a.kind==='notfound') return `<div class="alex-draft alex-act">${head('Aufgabe nicht gefunden')}<div class="alex-act-sub">${a.target ? `Zu „${escHtml(a.target)}“ finde ich keine Aufgabe und keinen Checklistenpunkt.` : 'Welche Aufgabe? Zum Beispiel „Ölwechsel erledigt“.'} Im Auftrag stehen alle Aufgaben unter „Aufgaben“.</div></div>`;
+  if(a.kind==='pick') return `<div class="alex-draft alex-act">${head(`Welche Aufgabe ${escHtml(ALEX_INTENT_Q[a.intent]||'')}?`)}<div class="alex-pick">${a.options.map((h,j)=>`<button type="button" class="btn" data-alexact-pick="${idx}:${j}">${escHtml(alexHitLabel(h))}<small>#${escHtml(h.order.orderNumber)} · ${escHtml(h.order.plate)}</small></button>`).join('')}</div><div class="alex-draft-actions"><button type="button" class="btn" data-alexact-no="${idx}">Abbrechen</button></div></div>`;
+  if(a.kind==='task'){
+    const h = a.hit;
+    const q = a.intent==='start' ? `Zeit für „${escHtml(alexHitLabel(h))}“ starten?` : `„${escHtml(alexHitLabel(h))}“ ${a.intent==='done' ? 'als erledigt abhaken' : 'wieder öffnen'}?`;
+    return `<div class="alex-draft alex-act">${head(q, `Auftrag #${escHtml(h.order.orderNumber)} · ${escHtml(h.order.vehicle)} · ${escHtml(h.order.plate)}`)}${err}${btns(a.intent==='start' ? 'Starten' : a.intent==='done' ? 'Abhaken' : 'Wieder öffnen')}</div>`;
+  }
+  if(a.kind==='bulk') return `<div class="alex-draft alex-act">${head('Alle Aufgaben als erledigt abhaken?', ord)}${err}${btns('Alle abhaken')}</div>`;
+  if(a.kind==='note') return `<div class="alex-draft alex-act">${head('Notiz speichern', ord)}<label class="alex-act-field"><span>Notiz</span><textarea data-alexact-field="${idx}:text" rows="3" maxlength="2000">${escHtml(a.text)}</textarea></label>${err}${btns('Notiz speichern')}</div>`;
+  if(a.kind==='part') return `<div class="alex-draft alex-act">${head('Teil anfordern', ord)}<div class="alex-act-grid"><label class="alex-act-field"><span>Teil</span><input data-alexact-field="${idx}:name" maxlength="160" value="${escHtml(a.name)}"></label><label class="alex-act-field sm"><span>Menge</span><input data-alexact-field="${idx}:qty" inputmode="numeric" maxlength="3" value="${escHtml(a.qty)}"></label></div><div class="alex-hint">Erscheint im Büro beim Auftrag unter „Teile“ als offen – bestellt wird dort.</div>${err}${btns('Anfordern')}</div>`;
+  if(a.kind==='defect'){
+    const prio = Object.entries(DEFECT_PRIO_UI).map(([k,v])=>`<button type="button" class="alex-prio ${k}${a.priority===k?' on':''}" data-alexact-prio="${idx}:${k}" aria-pressed="${a.priority===k?'true':'false'}">${v.label}</button>`).join('');
+    const reqBtn = `<button type="button" class="btn" data-alexact-ok="${idx}" data-alexact-req="1" ${busy?'disabled':''}>${iconSend} Speichern + Freigabe anfordern</button>`;
+    return `<div class="alex-draft alex-act">${head('Zusatzmangel erfassen', ord)}
+      <label class="alex-act-field"><span>Mangel</span><input data-alexact-field="${idx}:title" maxlength="160" value="${escHtml(a.title)}"></label>
+      <div class="alex-act-grid stack"><div class="alex-act-field"><span>Priorität</span><div class="alex-prios" role="group" aria-label="Priorität">${prio}</div></div><label class="alex-act-field sm"><span>Kosten ca. (€)</span><input data-alexact-field="${idx}:cost" inputmode="decimal" maxlength="10" placeholder="optional" value="${escHtml(a.cost)}"></label></div>
+      <div class="alex-hint">Fotos, Sprachnotiz und Details lassen sich danach im Auftrag unter „Mängel“ ergänzen.${a.approval?' Für die Kundenfreigabe braucht es eine Kostenschätzung.':''}</div>
+      ${err}${btns('Speichern', reqBtn)}</div>`;
+  }
+  return '';
+}
+function alexActCapture(idx){
+  const m = aiChat[idx]; if(!m || !m.action) return;
+  document.querySelectorAll(`[data-alexact-field^="${idx}:"]`).forEach(el=>{ const k = el.dataset.alexactField.split(':')[1]; m.action[k] = el.value; });
+}
+async function alexActRun(idx, withApproval){
+  const m = aiChat[idx]; if(!m || !m.action || m.actState==='busy' || m.actState==='done') return;
+  alexActCapture(idx);
+  const a = m.action; m.actError = null;
+  const o = a.orderId ? orders.find(x=>x.id===a.orderId) : null;
+  const finish = (title, done) => { m.actState = 'done'; m.actTitle = title; m.actDone = done; renderAiPanel(); };
+  if(a.kind==='task' || a.kind==='bulk'){
+    // gleiche Ausführung wie die Sprachsteuerung (mit „Rückgängig“ im Hinweis)
+    try{
+      if(a.kind==='bulk') vcBulkDone(o);
+      else vcRun({ intent:a.intent, target:'', hit:a.hit }, '');
+      finish(a.kind==='bulk' ? 'Alle Aufgaben abgehakt' : alexHitLabel(a.hit), a.kind==='bulk' ? `Auftrag #${o ? o.orderNumber : ''}` : a.intent==='start' ? 'Zeit läuft' : a.intent==='done' ? 'Abgehakt' : 'Wieder offen');
+    }catch(e){ m.actError = 'Hat nicht geklappt – bitte im Auftrag direkt abhaken.'; renderAiPanel(); }
+    return;
+  }
+  if(!o){ m.actError = 'Der Auftrag ist auf diesem Tablet nicht mehr da.'; renderAiPanel(); return; }
+  if(a.kind==='note'){
+    const text = String(a.text||'').trim(); if(!text){ m.actError = 'Die Notiz ist leer.'; renderAiPanel(); return; }
+    m.actState = 'busy'; renderAiPanel();
+    tabletAction('note_add', { order_id:o.id, content:text }); // läuft über die Offline-Warteschlange
+    finish('Notiz gespeichert', `An Auftrag #${o.orderNumber}: „${text.length > 80 ? text.slice(0,80)+'…' : text}“`);
+    return;
+  }
+  if(a.kind==='part'){
+    const name = String(a.name||'').trim(); const qty = Math.max(1, Math.min(999, parseInt(a.qty,10) || 1));
+    if(!name){ m.actError = 'Bitte das Teil benennen.'; renderAiPanel(); return; }
+    m.actState = 'busy'; renderAiPanel();
+    const r = await tabletAction('part_request', { order_id:o.id, part_name:name, quantity:qty });
+    if(r && r.ok){ finish('Teil angefordert', `${qty} × ${name} – steht im Büro bei Auftrag #${o.orderNumber} unter „Teile“.`); showUpdateToast(`Teil angefordert: ${qty} × ${name}`); }
+    else { m.actState = null; m.actError = navigator.onLine===false ? 'Keine Verbindung – Teil bitte später anfordern oder im Büro Bescheid geben.' : 'Nicht angefordert – bitte erneut versuchen.'; renderAiPanel(); }
+    return;
+  }
+  if(a.kind==='defect'){
+    const title = String(a.title||'').trim();
+    if(!title){ m.actError = 'Bitte den Mangel kurz benennen.'; renderAiPanel(); return; }
+    const cost = dfParseCost(a.cost);
+    if(Number.isNaN(cost)){ m.actError = 'Kosten bitte als Betrag, z. B. 280 oder 289,50.'; renderAiPanel(); return; }
+    if(withApproval && !(cost>0)){ m.actError = 'Für die Kundenfreigabe bitte eine Kostenschätzung eintragen.'; renderAiPanel(); return; }
+    m.actState = 'busy'; renderAiPanel();
+    const payload = { order_id:o.id, title, description:'', priority:a.priority||'gelb', voice_note:'', estimated_cost:cost, photo_urls:[] };
+    const r = await tabletAction('defect_save', payload);
+    if(!r || !r.defect_id){ m.actState = null; m.actError = 'Mangel nicht gespeichert – bitte Verbindung prüfen und erneut versuchen.'; renderAiPanel(); return; }
+    const d = aiData(); d.defects = Array.isArray(d.defects) ? d.defects : [];
+    d.defects.push({ id:r.defect_id, order_id:o.id, title, description:'', priority:payload.priority, voice_note:'', estimated_cost:cost, photo_urls:[], status:'erfasst',
+      created_by_name: state.currentUser ? state.currentUser.name : '', created_date: new Date().toISOString() });
+    let done = `${DEFECT_PRIO_UI[payload.priority] ? DEFECT_PRIO_UI[payload.priority].label : ''} · Auftrag #${o.orderNumber}${cost>0 ? ' · ca. ' + aiEuro(cost) : ''}`;
+    if(withApproval){
+      const ap = await tabletAction('defect_request_approval', { defect_id:r.defect_id, notify_customer:true });
+      if(ap && ap.ok){ const dd = d.defects.find(x=>x.id===r.defect_id); if(dd){ dd.status = 'freigabe_angefragt'; dd.approval_id = ap.approval_id; }
+        done += ap.customer_notified ? ' · Freigabe angefordert, Kunde per E-Mail informiert' : ap.has_portal ? ' · Freigabe angefordert (Kundenportal + Büro)' : ' · Freigabe angefordert – das Büro holt sie ein'; }
+      else done += ' · Freigabe NICHT angefordert – bitte im Auftrag unter „Mängel“ erneut versuchen';
+    }
+    finish(`Mangel erfasst: ${title}`, done);
+    if(state.mainView==='auftraege' && state.selectedOrderId===o.id) try{ renderDetail(); }catch(_){}
+    return;
+  }
+}
+function handleAlexActClick(e){
+  const ok = e.target.closest('[data-alexact-ok]');
+  if(ok){ alexActRun(parseInt(ok.dataset.alexactOk,10), ok.dataset.alexactReq==='1'); return true; }
+  const no = e.target.closest('[data-alexact-no]');
+  if(no){ const m = aiChat[parseInt(no.dataset.alexactNo,10)]; if(m && m.actState!=='busy'){ m.actState = 'discarded'; m.actTitle = m.actTitle || 'Abgebrochen'; renderAiPanel(); } return true; }
+  const pr = e.target.closest('[data-alexact-prio]');
+  if(pr){ const [i, k] = pr.dataset.alexactPrio.split(':'); alexActCapture(+i); const m = aiChat[+i]; if(m && m.action){ m.action.priority = k; renderAiPanel(); } return true; }
+  const pk = e.target.closest('[data-alexact-pick]');
+  if(pk){ const [i, j] = pk.dataset.alexactPick.split(':').map(Number); const m = aiChat[i]; if(m && m.action && m.action.options){ const h = m.action.options[j]; m.action = { kind:'task', intent:m.action.intent, hit:h }; renderAiPanel(); } return true; }
+  return false;
+}
+
 function renderAiPanel(){
   const panel = document.getElementById('aiPanel');
   const ctx = alexCurrentOrder();
+  if(!alexBusy) alexSyncChat(ctx);
   panel.innerHTML = `
     <div class="ai-panel-head">
       ${alexAvatar(34, { speak: alexBusy })}
@@ -4742,11 +4957,12 @@ function renderAiPanel(){
     </div>
     ${ctx ? `<div class="alex-ctx">${iconCar}<span>Auftrag #${escHtml(ctx.orderNumber)} · ${escHtml(ctx.vehicle)} · ${escHtml(ctx.plate)}</span><button id="alexCtxClear" title="Ohne Fahrzeug fragen">${iconClose}</button></div>` : ''}
     <div class="ai-panel-body" id="aiPanelBody">
-      ${aiChat.map((m,i)=>`<div class="ai-msg ${m.from==='bot'?'bot':'user'}">${m.text}${m.draft?renderAlexDraft(m.draft,i,m):''}</div>`).join('')}
-      ${aiChat.length<=1 ? `<div class="alex-chips">${ALEX_CHIPS.map(c=>`<button class="alex-chip" data-alex-chip="${escHtml(c)}">${escHtml(c)}</button>`).join('')}</div>` : ''}
+      ${aiChat.map((m,i)=>`<div class="ai-msg ${m.from==='bot'?'bot':'user'}">${m.text}${m.draft?renderAlexDraft(m.draft,i,m):''}${m.action?renderAlexAction(m.action,i,m):''}</div>`).join('')}
+      ${aiChat.length<=1 ? `<div class="alex-chips">${alexChips(ctx).map(c=>`<button type="button" class="alex-chip" data-alex-chip="${escHtml(c)}">${escHtml(c)}</button>`).join('')}</div>` : ''}
     </div>
     <div class="ai-panel-input-row">
-      <input class="ai-panel-input" id="aiInput" placeholder="${ctx?'Frag ALEX zu diesem Fahrzeug…':'Frag ALEX…'}" ${alexBusy?'disabled':''}>
+      <button type="button" class="ai-panel-mic${alexRec?' rec':''}" id="aiMicBtn" aria-pressed="${alexRec?'true':'false'}" aria-label="${alexRec?'Zuhören beenden':'Frage sprechen'}" ${alexBusy?'disabled':''}>${iconMic}</button>
+      <input class="ai-panel-input" id="aiInput" placeholder="${alexRec?'Ich höre zu …':(ctx?'Frag ALEX zu diesem Fahrzeug…':'Frag ALEX…')}" ${alexBusy?'disabled':''}>
       <button class="ai-panel-send" id="aiSendBtn" ${alexBusy?'disabled':''}>${svg('<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>')}</button>
     </div>
     <div class="alex-foot">ALEX ist eine KI-Hilfe und ersetzt keine Herstellerdaten.</div>
@@ -4771,10 +4987,20 @@ async function aiAsk(prefill){
   const input = document.getElementById('aiInput');
   const q = String(prefill || (input && input.value) || '').trim();
   if(!q) return;
+  const ctx = alexCurrentOrder();
+  // Auftrag an ALEX („Notiz: …“, „Mangel: …“, „Teil fehlt: …“, „Ölwechsel erledigt“) → Karte zum Bestätigen, keine KI nötig
+  const act = alexParseAction(q, ctx);
+  if(act){
+    aiChat.push({ from:'user', text: escHtml(q) });
+    aiChat.push({ from:'bot', text: act.kind==='needs_order' || act.kind==='notfound' ? '' : 'Bitte kurz prüfen – gespeichert wird erst nach deiner Bestätigung.', action: act });
+    if(input) input.value = '';
+    renderAiPanel();
+    if(alexRecVoice && act.kind!=='needs_order' && act.kind!=='notfound') try{ vcSpeak('Bitte kurz prüfen und bestätigen.'); }catch(_){}
+    return;
+  }
   aiChat.push({ from:'user', text: escHtml(q), plain: q });
   aiChat.push({ from:'bot', text:'<span class="alex-typing"><i></i><i></i><i></i></span>', pending:true });
   alexBusy = true; renderAiPanel(); alexFabSpeak(true);
-  const ctx = alexCurrentOrder();
   const messages = aiChat.filter(m=>!m.pending && m.plain).slice(-10).map(m=>({ role: m.from==='user' ? 'user' : 'assistant', content: m.plain }));
   const r = await tabletRequest('alex_ask', { messages, order_id: ctx ? ctx.id : null }, 60000);
   aiChat.pop();
@@ -4791,6 +5017,7 @@ async function aiAsk(prefill){
     if(Array.isArray(d.sources) && d.sources.length) html += `<div class="alex-sources">${d.sources.slice(0,3).map((s,i)=>`<span>[${i+1}] ${escHtml(s.title||s)}</span>`).join('')}</div>`;
     if(d.used_general_knowledge) html += `<div class="alex-general">Allgemeines KI-Wissen – bitte prüfen</div>`;
     aiChat.push({ from:'bot', text: html, plain: d.answer, draft: d.draft || null });
+    if(alexRecVoice){ try{ vcSpeak(String(d.answer).replace(/\*\*/g,'').replace(/\[Eintrag \d+\]/g,'').split(/\n/).filter(Boolean).slice(0,3).join('. ')); }catch(_){} }
   } else if(r.status===429 || /rate|limit|zu viele/i.test(String(r.reason||''))){
     aiChat.push({ from:'bot', text:'Du hast in dieser Stunde schon viele Fragen gestellt. Bitte versuch es gleich noch einmal.' });
   } else {
@@ -4820,6 +5047,8 @@ async function alexExecuteDraft(idx){
   renderAiPanel();
 }
 function handleAlexClick(e){
+  if(e.target.closest('#aiMicBtn')){ alexMicToggle(); return true; }
+  if(handleAlexActClick(e)) return true;
   const chip = e.target.closest('[data-alex-chip]');
   if(chip){ aiAsk(chip.dataset.alexChip); return true; }
   if(e.target.closest('#alexCtxClear')){ alexCtxCleared = true; alexCtxOrderId = null; renderAiPanel(); return true; }
@@ -6874,7 +7103,7 @@ async function selectProfile(member){
 }
 // Alles, was zu einer Werkstatt/einem Mitarbeiter gehört, beim Abmelden/Werkstattwechsel verwerfen
 function resetUserScopedState(){
-  aiChat.splice(1); // nur die Begrüßung behalten
+  aiChat.splice(0, aiChat.length, alexGreeting(null)); alexChats.clear(); alexChatKey = ''; // nur die Begrüßung behalten
   alexCtxOrderId = null; alexCtxCleared = false; alexBusy = false;
   state.tireScan = null; state.tireSets = null;
   orders = []; state.selectedOrderId = null; state.selectedTaskId = null; state.base44Data = null;
